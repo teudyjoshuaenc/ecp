@@ -205,6 +205,26 @@ export interface SyncResult {
   syncedAt: string;
 }
 
+export interface CalendarHealth {
+  total: number;
+  ok: number;
+  failed: number;
+  neverRun: number;
+  staleCount: number;
+  staleAfterHours: number;
+  nextScheduledRun: string | null;
+  properties: Array<{
+    id: string;
+    name: string;
+    source: 'ICAL' | 'AIRBNB';
+    status: 'OK' | 'FAILED' | 'NEVER_RUN';
+    error: string | null;
+    lastSyncAt: string | null;
+    blocks: number;
+    stale: boolean;
+  }>;
+}
+
 export interface Prospect {
   id: string;
   status: 'NEW' | 'CONTACTED' | 'NEGOTIATING' | 'WON' | 'LOST';
@@ -331,6 +351,15 @@ export const adminApi = {
 
   syncCalendar: (token: string, propertyId: string) =>
     apiFetch<SyncResult>(`/admin/properties/${propertyId}/calendar-source/sync`, {
+      token,
+      method: 'POST',
+    }),
+
+  calendarHealth: (token: string) =>
+    apiFetch<CalendarHealth>('/admin/calendar-sync/health', { token }),
+
+  runCalendarSweep: (token: string) =>
+    apiFetch<{ queued: boolean; jobId: string | null }>('/admin/calendar-sync/run', {
       token,
       method: 'POST',
     }),

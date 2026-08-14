@@ -176,6 +176,32 @@ Es una **alternativa**, no la opción por defecto, por razones estructurales:
 
 Ninguna de las dos fuentes descarga fotos ni contenido del anuncio.
 
+### Sincronización programada
+
+El barrido corre por cron (`CALENDAR_SYNC_CRON`, por defecto `17 * * * *`) usando un
+*repeatable job* de BullMQ, no un temporizador en memoria: si algún día corren dos
+instancias de la API, un temporizador dispararía en ambas y duplicaría las peticiones
+contra los mismos hosts. En Redis solo hay una entrada y solo un worker toma cada
+ocurrencia.
+
+Detalles que importan:
+
+- Corre a los **:17** y no en punto, para no sumarse a la multitud que golpea estos
+  servicios a la hora exacta.
+- El barrido es secuencial con pausa entre propiedades, y el worker tiene
+  `concurrency: 1`, así que una corrida lenta nunca se solapa con la siguiente.
+- Vaciar `CALENDAR_SYNC_CRON` desactiva la programación; el disparo manual y la
+  sincronización por propiedad siguen funcionando.
+- Un cron inválido se registra como error y **no** tumba la API al arrancar.
+- `POST /admin/calendar-sync/run` **encola** el barrido en vez de ejecutarlo en la
+  petición, que tardaría minutos.
+
+`GET /admin/calendar-sync/health` (y el desplegable *Estado de la sincronización
+automática* en el panel) resume el estado de toda la flota. Es lo que delata las dos
+fallas silenciosas: un hash de Airbnb caducado tumba todas las propiedades AIRBNB a la
+vez, y `staleCount` detecta el caso más callado — que el barrido dejó de correr, algo que
+ningún error por propiedad revelaría.
+
 ## Prospectos
 
 Propiedades que queremos representar pero aún no. Guarda el enlace del anuncio como
@@ -184,7 +210,6 @@ trato, *Convertir* crea el Provider y el anuncio se arma con lo que envíe el pr
 
 ## Pendiente
 
-- Job programado que corra la sincronización sola (hoy se dispara a mano o por `POST /admin/calendar-sync/run`)
 - Boards de eventos (vendors) y cocina (chefs) — el modelo está, falta la UI
 - Plantillas de WhatsApp aprobadas para seguimiento fuera de la ventana de 24h
 - Subida de fotos desde el panel (hoy las fotos entran por seed o por el bot)

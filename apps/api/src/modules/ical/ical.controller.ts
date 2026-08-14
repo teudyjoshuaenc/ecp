@@ -1,8 +1,9 @@
-import { Body, Controller, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { CalendarSource, UserRole } from '@prisma/client';
 import { z } from 'zod';
 import { CalendarSyncService } from './calendar-sync.service';
+import { CalendarSyncScheduler } from './calendar-sync.scheduler';
 import { AirbnbSourceService } from './airbnb-source.service';
 import { PropertiesService } from '../properties/properties.service';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
@@ -77,11 +78,26 @@ export class CalendarSourceController {
 @Controller('admin/calendar-sync')
 @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
 export class CalendarSyncAdminController {
-  constructor(private readonly sync: CalendarSyncService) {}
+  constructor(
+    private readonly sync: CalendarSyncService,
+    private readonly scheduler: CalendarSyncScheduler,
+  ) {}
 
+  /**
+   * Queues the sweep rather than running it inline: a full pass is sequential
+   * and paced, so it would hold the request open for minutes.
+   */
   @Post('run')
-  runAll() {
-    return this.sync.syncAll();
+  run() {
+    return this.scheduler.triggerNow();
+  }
+
+  @Get('health')
+  async health() {
+    return {
+      ...(await this.sync.health()),
+      nextScheduledRun: await this.scheduler.nextRunAt(),
+    };
   }
 }
 

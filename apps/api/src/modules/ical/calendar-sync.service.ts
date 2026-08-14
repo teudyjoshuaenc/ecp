@@ -152,6 +152,56 @@ export class CalendarSyncService {
   }
 
   /**
+   * Fleet-wide sync health.
+   *
+   * The failure this is built to surface is a rotated Airbnb query hash: every
+   * AIRBNB property starts failing at once, while iCal ones stay fine. `stale`
+   * catches the quieter version — a sweep that stopped running at all, which no
+   * per-property error would ever reveal.
+   */
+  async health(staleAfterHours = 26) {
+    const staleCutoff = new Date(Date.now() - staleAfterHours * 3600_000);
+
+    const properties = await this.prisma.property.findMany({
+      where: { deletedAt: null, calendarSource: { not: CalendarSource.NONE } },
+      select: {
+        id: true,
+        name: true,
+        calendarSource: true,
+        calendarSyncStatus: true,
+        calendarSyncError: true,
+        calendarLastSyncAt: true,
+        calendarBlockCount: true,
+      },
+      orderBy: { calendarLastSyncAt: 'asc' },
+    });
+
+    const stale = properties.filter(
+      (p) => !p.calendarLastSyncAt || p.calendarLastSyncAt < staleCutoff,
+    );
+
+    return {
+      total: properties.length,
+      ok: properties.filter((p) => p.calendarSyncStatus === CalendarSyncStatus.OK).length,
+      failed: properties.filter((p) => p.calendarSyncStatus === CalendarSyncStatus.FAILED).length,
+      neverRun: properties.filter((p) => p.calendarSyncStatus === CalendarSyncStatus.NEVER_RUN)
+        .length,
+      staleCount: stale.length,
+      staleAfterHours,
+      properties: properties.map((p) => ({
+        id: p.id,
+        name: p.name,
+        source: p.calendarSource,
+        status: p.calendarSyncStatus,
+        error: p.calendarSyncError,
+        lastSyncAt: p.calendarLastSyncAt?.toISOString() ?? null,
+        blocks: p.calendarBlockCount,
+        stale: !p.calendarLastSyncAt || p.calendarLastSyncAt < staleCutoff,
+      })),
+    };
+  }
+
+  /**
    * External blocks are replaced wholesale on every sync, but only the ones an
    * import owns: a day an admin blocked by hand has no externalUid and survives
    * untouched. Otherwise a resync would quietly unblock manual maintenance days.

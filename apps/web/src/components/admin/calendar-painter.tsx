@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { adminApi, type AdminProperty, type CalendarDay } from '@/lib/api';
 import { formatDate } from '@/lib/format';
+import { SyncHealth } from './sync-health';
 
 /**
  * The workflow for owners who cannot produce an iCal feed: staff open the
@@ -170,6 +171,15 @@ export function CalendarPainter({ token }: { token: string }) {
           {saving ? 'Guardando…' : dirty ? 'Guardar cambios' : 'Sin cambios'}
         </button>
       </div>
+
+      <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <summary className="cursor-pointer text-sm font-medium">
+          Estado de la sincronización automática
+        </summary>
+        <div className="mt-4">
+          <SyncHealth token={token} />
+        </div>
+      </details>
 
       {property ? <FeedStatus token={token} property={property} onSynced={loadMonth} /> : null}
 

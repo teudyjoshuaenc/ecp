@@ -25,6 +25,9 @@ const envSchema = z.object({
   // Airbnb public availability fallback. The query hash is pinned to a
   // deployed frontend build and rotates without notice, so it lives here:
   // when it breaks, it is a config change rather than a redeploy.
+  /// Cron for the calendar sweep. Empty disables scheduling entirely.
+  CALENDAR_SYNC_CRON: z.string().default('17 * * * *'),
+
   AIRBNB_API_KEY: z.string().default(''),
   AIRBNB_PDP_QUERY_HASH: z.string().default(''),
   AIRBNB_USER_AGENT: z.string().default(''),
