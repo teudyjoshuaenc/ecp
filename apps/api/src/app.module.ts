@@ -13,6 +13,8 @@ import { AvailabilityModule } from './modules/availability/availability.module';
 import { BookingsModule } from './modules/bookings/bookings.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
 import { HealthModule } from './modules/health/health.module';
+import { IcalModule } from './modules/ical/ical.module';
+import { ProspectsModule } from './modules/prospects/prospects.module';
 import { LeadsModule } from './modules/leads/leads.module';
 import { PropertiesModule } from './modules/properties/properties.module';
 import { ProvidersModule } from './modules/providers/providers.module';
@@ -48,6 +50,8 @@ import { WhatsappModule } from './modules/whatsapp/whatsapp.module';
     LeadsModule,
     ProvidersModule,
     CatalogModule,
+    IcalModule,
+    ProspectsModule,
     WhatsappModule,
   ],
   providers: [

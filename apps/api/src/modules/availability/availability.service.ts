@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { BookingType, Prisma, PropertyStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { addDays, eachDay, formatISODate, nightsBetween } from '../../common/date';
+import { addDays, eachDay, formatISODate, nightsBetween, parseISODate } from '../../common/date';
 import { ApiError } from '../../common/errors';
 
 /**
@@ -243,6 +243,73 @@ export class AvailabilityService {
         note: override?.note ?? null,
       };
     });
+  }
+
+  /**
+   * Replace the manual blocks inside a window with exactly `blockedDates`.
+   *
+   * This is what the calendar painter posts: staff look at the owner's calendar,
+   * paint the busy days, and save the whole month at once. Idempotent by design —
+   * saving the same month twice changes nothing.
+   *
+   * Two kinds of day are deliberately left alone:
+   *   - days owned by an iCal feed (externalUid set), which resync owns
+   *   - days consumed by a real Booking, which are not calendar rows at all
+   */
+  async replaceManualBlocks(propertyId: string, from: Date, to: Date, blockedDates: string[]) {
+    this.assertRange(from, to);
+    if (nightsBetween(from, to) > 180) {
+      throw ApiError.validation('Range cannot exceed 180 days', 'to');
+    }
+
+    const windowDays = new Set(eachDay(from, to).map(formatISODate));
+    const wanted = new Set(blockedDates);
+
+    for (const date of wanted) {
+      if (!windowDays.has(date)) {
+        throw ApiError.validation(`${date} is outside the window being saved`, 'blockedDates');
+      }
+    }
+
+    const existing = await this.prisma.calendarDay.findMany({
+      where: { propertyId, date: { gte: from, lt: to }, externalUid: null },
+      select: { id: true, date: true, status: true },
+    });
+
+    const existingBlocked = new Set(
+      existing.filter((d) => d.status !== 'AVAILABLE').map((d) => formatISODate(d.date)),
+    );
+
+    const toRelease = existing
+      .filter((d) => d.status !== 'AVAILABLE' && !wanted.has(formatISODate(d.date)))
+      .map((d) => d.id);
+
+    const toBlock = [...wanted].filter((d) => !existingBlocked.has(d));
+
+    await this.prisma.$transaction([
+      this.prisma.calendarDay.deleteMany({ where: { id: { in: toRelease } } }),
+      ...toBlock.map((date) =>
+        this.prisma.calendarDay.upsert({
+          where: { propertyId_date: { propertyId, date: parseISODate(date) } },
+          create: {
+            propertyId,
+            date: parseISODate(date),
+            status: 'BLOCKED',
+            note: 'Bloqueo manual',
+          },
+          update: { status: 'BLOCKED' },
+        }),
+      ),
+    ]);
+
+    return {
+      propertyId,
+      from: formatISODate(from),
+      to: formatISODate(addDays(to, -1)),
+      blocked: toBlock.length,
+      released: toRelease.length,
+      totalBlocked: wanted.size,
+    };
   }
 
   /** Block or unblock a span of days; used by the admin calendar editor. */

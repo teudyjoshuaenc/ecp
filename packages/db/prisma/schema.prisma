@@ -117,6 +117,20 @@ enum MessageDirection {
   OUTBOUND
 }
 
+enum ProspectStatus {
+  NEW
+  CONTACTED
+  NEGOTIATING
+  WON
+  LOST
+}
+
+enum CalendarSyncStatus {
+  OK
+  FAILED
+  NEVER_RUN
+}
+
 enum OutboundStatus {
   QUEUED
   SENT
@@ -169,9 +183,10 @@ model User {
   providerId String?   @unique @db.Uuid
   provider   Provider? @relation(fields: [providerId], references: [id])
 
-  assignedLeads    Lead[]         @relation("LeadAssignee")
-  auditLogs        AuditLog[]
-  ownedBookings    Booking[]      @relation("BookingOwner")
+  assignedLeads     Lead[]             @relation("LeadAssignee")
+  auditLogs         AuditLog[]
+  ownedBookings     Booking[]          @relation("BookingOwner")
+  assignedProspects PropertyProspect[] @relation("ProspectAssignee")
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -197,6 +212,7 @@ model Provider {
 
   properties Property[]
   user       User?
+  prospects  PropertyProspect[]
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -204,6 +220,49 @@ model Provider {
 
   @@index([status])
   @@map("providers")
+}
+
+/// A property we would like to carry but do not represent yet — typically spotted
+/// on a public listing site. This is an outreach record, NOT catalog inventory:
+/// nothing here is published, and no third-party media is copied into it. The
+/// source URL is stored as a reference for the human doing the outreach, and the
+/// record graduates into a real Provider + Property only once the owner agrees.
+model PropertyProspect {
+  id     String         @id @default(uuid()) @db.Uuid
+  status ProspectStatus @default(NEW)
+
+  /// Public listing URL (Airbnb, VRBO, Instagram…). Kept as a link to open by
+  /// hand — we do not fetch, mirror or republish its contents.
+  sourceUrl  String
+  sourceSite String?
+
+  /// Everything below is typed in by staff or supplied by the owner. It is not
+  /// harvested from the source page.
+  title        String
+  city         String?
+  estimatedCapacity Int?
+  contactName  String?
+  contactPhone String?
+  contactEmail String?
+  notes        String?
+
+  lastContactedAt DateTime?
+
+  assignedUserId String? @db.Uuid
+  assignedUser   User?   @relation("ProspectAssignee", fields: [assignedUserId], references: [id])
+
+  /// Set once the prospect converts, so we stop chasing it.
+  convertedProviderId String?   @db.Uuid
+  convertedProvider   Provider? @relation(fields: [convertedProviderId], references: [id])
+  convertedAt         DateTime?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@unique([sourceUrl])
+  @@index([status, createdAt])
+  @@map("property_prospects")
 }
 
 // ---------------------------------------------------------------------------
@@ -235,9 +294,15 @@ model Property {
   cleaningFee     Decimal?   @db.Decimal(12, 2)
   currency        String     @default("DOP")
 
-  // Airbnb's iCal export is a sanctioned integration (unlike scraping).
-  icalImportUrl   String?
-  icalLastSyncAt  DateTime?
+  // Airbnb/VRBO/Booking all publish a per-listing iCal export from the owner's
+  // own dashboard. That is a supported integration and the only calendar feed we
+  // consume — we never scrape a listing page.
+  icalImportUrl    String?
+  icalLastSyncAt   DateTime?
+  icalSyncStatus   CalendarSyncStatus @default(NEVER_RUN)
+  icalSyncError    String?
+  /// Blocks imported on the last successful sync, for the admin health signal.
+  icalEventCount   Int                @default(0)
 
   // Short code used in TikTok/IG bio links: wa.me/...?text=REF-A12
   refCode         String?    @unique

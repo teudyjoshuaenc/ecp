@@ -139,16 +139,33 @@ modo que toda la máquina de estados es probable sin conexión.
 > La verificación del negocio en Meta tiene tiempo de espera. Conviene iniciarla antes
 > de escribir código de bot, no después.
 
-## Airbnb
+## Calendarios de propietarios
 
-No se automatiza el contacto con anfitriones ni se hace scraping de listados: viola los
-términos de Airbnb. Lo que sí es una función soportada por Airbnb es la **exportación
-iCal**, y el modelo ya tiene `Property.icalImportUrl` / `icalLastSyncAt` para importar
-bloqueos de calendario desde ahí sin riesgo.
+Dos caminos, porque no todos los propietarios son técnicos:
+
+1. **Enlace iCal** — el propietario copia la URL de exportación desde su propio panel de
+   Airbnb/VRBO/Booking y se pega en *Calendarios*. A partir de ahí se sincroniza solo.
+   La guía que se le manda por WhatsApp está en `/ayuda/calendario`.
+2. **Pintar a mano** — para quien no puede conseguir ese enlace: el equipo mira el
+   calendario del propietario y arrastra sobre los días ocupados. Se guarda el mes
+   completo de una vez, así que volver a guardar lo mismo no cambia nada.
+
+Los dos conviven en la misma tabla y no se pisan: los días importados llevan
+`externalUid` y solo la sincronización los toca; los bloqueos manuales no lo llevan y
+sobreviven a cualquier resync.
+
+No se hace scraping de páginas de anuncios. Lo único que se descarga es el feed iCal que
+el propietario publica, y esa descarga valida el host para no convertirse en un SSRF.
+
+## Prospectos
+
+Propiedades que queremos representar pero aún no. Guarda el enlace del anuncio como
+referencia para quien hace la llamada — no publica nada ni copia fotos. Al cerrar el
+trato, *Convertir* crea el Provider y el anuncio se arma con lo que envíe el propietario.
 
 ## Pendiente
 
-- Importador iCal (el campo existe; falta el job de sincronización)
+- Job programado que corra la sincronización iCal sola (hoy se dispara a mano o por `POST /admin/calendar-sync/run`)
 - Boards de eventos (vendors) y cocina (chefs) — el modelo está, falta la UI
 - Plantillas de WhatsApp aprobadas para seguimiento fuera de la ventana de 24h
 - Subida de fotos desde el panel (hoy las fotos entran por seed o por el bot)

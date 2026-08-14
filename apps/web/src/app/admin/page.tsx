@@ -6,11 +6,15 @@ import { useAuth } from '@/lib/auth';
 import { WeekGrid } from '@/components/admin/week-grid';
 import { LeadsInbox } from '@/components/admin/leads-inbox';
 import { ProvidersPanel } from '@/components/admin/providers-panel';
+import { CalendarPainter } from '@/components/admin/calendar-painter';
+import { ProspectsPanel } from '@/components/admin/prospects-panel';
 
 const TABS = [
   { id: 'reservas', label: 'Reservas' },
+  { id: 'calendarios', label: 'Calendarios' },
   { id: 'leads', label: 'Leads' },
   { id: 'proveedores', label: 'Proveedores' },
+  { id: 'prospectos', label: 'Prospectos' },
 ] as const;
 
 type TabId = (typeof TABS)[number]['id'];
@@ -32,8 +36,11 @@ export default function AdminDashboard() {
     return <main className="grid min-h-screen place-items-center text-[var(--muted)]">Cargando…</main>;
   }
 
-  // Providers have no business seeing the provider-approval queue.
-  const tabs = user?.role === 'PROVIDER' ? TABS.filter((t) => t.id !== 'proveedores') : TABS;
+  // Providers get their own calendar, but none of the pipeline screens.
+  const tabs =
+    user?.role === 'PROVIDER'
+      ? TABS.filter((t) => t.id !== 'proveedores' && t.id !== 'prospectos')
+      : TABS;
 
   return (
     <div className="min-h-screen">
@@ -73,7 +80,9 @@ export default function AdminDashboard() {
       <main className="mx-auto max-w-7xl px-4 py-6">
         {tab === 'reservas' ? <WeekGrid token={token} /> : null}
         {tab === 'leads' ? <LeadsInbox token={token} /> : null}
+        {tab === 'calendarios' ? <CalendarPainter token={token} /> : null}
         {tab === 'proveedores' ? <ProvidersPanel token={token} /> : null}
+        {tab === 'prospectos' ? <ProspectsPanel token={token} /> : null}
       </main>
     </div>
   );

@@ -183,6 +183,35 @@ export interface Provider {
   properties: Array<{ id: string; name: string; status: string }>;
 }
 
+export interface AdminProperty extends Property {
+  status: string;
+  providerId: string | null;
+  icalImportUrl: string | null;
+  icalLastSyncAt: string | null;
+  icalSyncStatus: 'OK' | 'FAILED' | 'NEVER_RUN';
+  icalSyncError: string | null;
+  icalEventCount: number;
+  provider?: { id: string; name: string } | null;
+}
+
+export interface Prospect {
+  id: string;
+  status: 'NEW' | 'CONTACTED' | 'NEGOTIATING' | 'WON' | 'LOST';
+  sourceUrl: string;
+  sourceSite: string | null;
+  title: string;
+  city: string | null;
+  estimatedCapacity: number | null;
+  contactName: string | null;
+  contactPhone: string | null;
+  contactEmail: string | null;
+  notes: string | null;
+  lastContactedAt: string | null;
+  createdAt: string;
+  assignedUser: { id: string; name: string } | null;
+  convertedProvider: { id: string; name: string } | null;
+}
+
 // ---------------------------------------------------------------------------
 // Public endpoints
 // ---------------------------------------------------------------------------
@@ -258,7 +287,56 @@ export const adminApi = {
     }),
 
   properties: (token: string, params: Record<string, string | number | undefined> = {}) =>
-    apiFetch<Paginated<Property & { status: string }>>(`/admin/properties${qs(params)}`, { token }),
+    apiFetch<Paginated<AdminProperty>>(`/admin/properties${qs(params)}`, { token }),
+
+  calendar: (token: string, propertyId: string, from: string, to: string) =>
+    apiFetch<CalendarDay[]>(`/availability/properties/${propertyId}/calendar${qs({ from, to })}`, {
+      token,
+    }),
+
+  /** Save a whole window's manual blocks at once; omission means available. */
+  saveCalendarWindow: (
+    token: string,
+    propertyId: string,
+    body: { from: string; to: string; blockedDates: string[] },
+  ) =>
+    apiFetch<{ blocked: number; released: number; totalBlocked: number }>(
+      `/admin/properties/${propertyId}/calendar/bulk`,
+      { token, method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  setIcalFeed: (token: string, propertyId: string, icalImportUrl: string | null) =>
+    apiFetch<{ events?: number; daysBlocked?: number }>(`/admin/properties/${propertyId}/ical`, {
+      token,
+      method: 'POST',
+      body: JSON.stringify({ icalImportUrl }),
+    }),
+
+  syncIcal: (token: string, propertyId: string) =>
+    apiFetch<{ events: number; daysBlocked: number; daysReleased: number }>(
+      `/admin/properties/${propertyId}/ical/sync`,
+      { token, method: 'POST' },
+    ),
+
+  prospects: (token: string, params: Record<string, string | number | undefined> = {}) =>
+    apiFetch<Paginated<Prospect>>(`/admin/prospects${qs(params)}`, { token }),
+
+  createProspect: (token: string, body: Record<string, unknown>) =>
+    apiFetch<Prospect>('/admin/prospects', { token, method: 'POST', body: JSON.stringify(body) }),
+
+  updateProspect: (token: string, id: string, body: Record<string, unknown>) =>
+    apiFetch<Prospect>(`/admin/prospects/${id}`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  convertProspect: (token: string, id: string, body: { whatsappPhone: string; commissionPct?: number }) =>
+    apiFetch<Provider>(`/admin/prospects/${id}/convert`, {
+      token,
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   setCalendar: (
     token: string,

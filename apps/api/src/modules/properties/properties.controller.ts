@@ -27,6 +27,13 @@ import { AvailabilityService } from '../availability/availability.service';
 import { Public, Roles } from '../auth/public.decorator';
 import { CurrentUser, type AuthUser } from '../auth/current-user';
 
+const bulkCalendarSchema = z.object({
+  from: isoDateSchema,
+  to: isoDateSchema,
+  /** Every day that should be blocked in [from, to). Omission = available. */
+  blockedDates: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(200),
+});
+
 const blockRangeSchema = z.object({
   from: isoDateSchema,
   to: isoDateSchema,
@@ -105,6 +112,24 @@ export class AdminPropertiesController {
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   remove(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.properties.remove(user, id);
+  }
+
+  /**
+   * Calendar painter: save a whole window's manual blocks in one request.
+   *
+   * This is the workflow for owners who cannot produce an iCal feed — staff read
+   * the owner's calendar, paint the busy days, and save the month. Sending the
+   * full set (rather than deltas) makes it idempotent and makes an unblock just
+   * an omission.
+   */
+  @Post(':id/calendar/bulk')
+  async saveCalendarWindow(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(bulkCalendarSchema)) body: z.infer<typeof bulkCalendarSchema>,
+  ) {
+    await this.properties.getForAdmin(user, id);
+    return this.availability.replaceManualBlocks(id, body.from, body.to, body.blockedDates);
   }
 
   /** Calendar editor: block/unblock a span, optionally overriding price. */
