@@ -1,4 +1,9 @@
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  CreateBucketCommand,
+  HeadBucketCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as fs from 'node:fs/promises';
@@ -17,7 +22,7 @@ export class MediaStorageService implements OnModuleInit {
 
   constructor(private readonly config: ConfigService) {}
 
-  onModuleInit() {
+  async onModuleInit() {
     const accessKeyId = this.config.get<string>('S3_ACCESS_KEY_ID');
     const secretAccessKey = this.config.get<string>('S3_SECRET_ACCESS_KEY');
 
@@ -29,9 +34,34 @@ export class MediaStorageService implements OnModuleInit {
     this.client = new S3Client({
       region: this.config.get<string>('S3_REGION', 'us-east-1'),
       endpoint: this.config.get<string>('S3_ENDPOINT') || undefined,
-      forcePathStyle: this.config.get<string>('S3_FORCE_PATH_STYLE') === 'true',
+      // Env validation already coerced this to a boolean, so comparing against
+      // the string 'true' silently disabled it — and MinIO then gets addressed
+      // virtual-host style as bucket.localhost, which does not resolve.
+      forcePathStyle: this.config.get<boolean>('S3_FORCE_PATH_STYLE') === true,
       credentials: { accessKeyId, secretAccessKey },
     });
+
+    await this.ensureBucket();
+  }
+
+  /**
+   * A fresh MinIO volume has no buckets, so the first upload fails with a
+   * NoSuchBucket that reads like a credentials problem. Create it once on boot.
+   */
+  private async ensureBucket() {
+    const Bucket = this.config.get<string>('S3_BUCKET', 'ecp-media');
+    try {
+      await this.client!.send(new HeadBucketCommand({ Bucket }));
+    } catch {
+      try {
+        await this.client!.send(new CreateBucketCommand({ Bucket }));
+        this.logger.log(`Created media bucket "${Bucket}"`);
+      } catch (error) {
+        this.logger.error(
+          `Could not create bucket "${Bucket}": ${error instanceof Error ? error.message : error}`,
+        );
+      }
+    }
   }
 
   async put(key: string, body: Buffer, contentType: string): Promise<string> {

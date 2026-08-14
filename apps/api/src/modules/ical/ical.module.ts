@@ -8,16 +8,23 @@ import { CalendarSyncProcessor } from './calendar-sync.processor';
 import { CALENDAR_SYNC_QUEUE } from './calendar-sync.queue';
 import { IcalSourceService } from './ical-sync.service';
 import { AirbnbSourceService } from './airbnb-source.service';
+import { AirbnbListingService } from './airbnb-listing.service';
+import { AirbnbImportService } from './airbnb-import.service';
+import { AirbnbImportController } from './airbnb-import.controller';
+import { MediaStorageService } from '../whatsapp/media-storage.service';
 
 @Module({
   imports: [BullModule.registerQueue({ name: CALENDAR_SYNC_QUEUE }), PropertiesModule],
-  controllers: [CalendarSourceController, CalendarSyncAdminController],
+  controllers: [CalendarSourceController, CalendarSyncAdminController, AirbnbImportController],
   providers: [
     CalendarSyncService,
     CalendarSyncScheduler,
     CalendarSyncProcessor,
     IcalSourceService,
     AirbnbSourceService,
+    AirbnbListingService,
+    AirbnbImportService,
+    MediaStorageService,
   ],
   exports: [CalendarSyncService],
 })

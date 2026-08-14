@@ -319,6 +319,13 @@ model Property {
   /// Blocks imported on the last successful sync, for the admin health signal.
   calendarBlockCount  Int                @default(0)
 
+  /// When the owner authorised us to publish their property, and any note about
+  /// the agreement. Importing an owner's listing content requires this to be
+  /// set — it is the record of who signed off, which starts to matter once
+  /// several staff are onboarding dozens of properties.
+  ownerAgreementAt   DateTime?
+  ownerAgreementNote String?
+
   // Short code used in TikTok/IG bio links: wa.me/...?text=REF-A12
   refCode         String?    @unique
 
@@ -351,8 +358,14 @@ model PropertyPhoto {
   height     Int?
   position   Int      @default(0)
 
+  /// Where this image came from, when it was imported rather than uploaded.
+  /// Unique per property so re-running an import updates instead of duplicating.
+  sourceUrl  String?
+  sourceRef  String?
+
   createdAt DateTime @default(now())
 
+  @@unique([propertyId, sourceRef])
   @@index([propertyId, position])
   @@map("property_photos")
 }
