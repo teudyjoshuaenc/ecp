@@ -103,13 +103,13 @@ export default async function PropertyPage({ params }: { params: Promise<{ slug:
               </section>
             ) : null}
 
-            <section className="mt-8">
+            <section id="fechas" className="mt-8 scroll-mt-24">
               <Suspense
                 fallback={
                   <div className="h-64 animate-pulse rounded-2xl border border-[var(--border)] bg-black/5" />
                 }
               >
-                <PropertyCalendar propertyId={property.id} />
+                <PropertyCalendar property={property} />
               </Suspense>
             </section>
           </div>
@@ -127,12 +127,19 @@ export default async function PropertyPage({ params }: { params: Promise<{ slug:
               ) : null}
 
               <a
+                href="#fechas"
+                className="mt-5 block rounded-xl bg-[var(--brand)] px-4 py-3 text-center font-medium text-white transition hover:bg-[var(--brand-strong)]"
+              >
+                Ver fechas disponibles
+              </a>
+
+              <a
                 href={propertyInquiryLink(property)}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="mt-5 block rounded-xl bg-[var(--brand)] px-4 py-3 text-center font-medium text-white transition hover:bg-[var(--brand-strong)]"
+                className="mt-2 block rounded-xl border border-[var(--border)] px-4 py-2.5 text-center text-sm font-medium transition hover:bg-black/5"
               >
-                Reservar por WhatsApp
+                Preguntar por WhatsApp
               </a>
 
               <p className="mt-3 text-center text-xs text-[var(--muted)]">

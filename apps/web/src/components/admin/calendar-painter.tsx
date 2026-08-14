@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { adminApi, type AdminProperty, type CalendarDay } from '@/lib/api';
 import { formatDate } from '@/lib/format';
-import { SyncHealth } from './sync-health';
 
 /**
  * The workflow for owners who cannot produce an iCal feed: staff open the
@@ -22,9 +21,16 @@ interface MonthCell {
   note: string | null;
 }
 
-export function CalendarPainter({ token }: { token: string }) {
-  const [properties, setProperties] = useState<AdminProperty[]>([]);
-  const [propertyId, setPropertyId] = useState<string>('');
+export function CalendarPainter({
+  token,
+  property,
+  onChanged,
+}: {
+  token: string;
+  property: AdminProperty;
+  onChanged?: () => void;
+}) {
+  const propertyId = property.id;
   const [monthOffset, setMonthOffset] = useState(0);
   const [cells, setCells] = useState<MonthCell[]>([]);
   const [blocked, setBlocked] = useState<Set<string>>(new Set());
@@ -38,16 +44,6 @@ export function CalendarPainter({ token }: { token: string }) {
   const dragMode = useRef<'add' | 'remove' | null>(null);
 
   const { from, to, label } = useMemo(() => monthWindow(monthOffset), [monthOffset]);
-
-  useEffect(() => {
-    adminApi
-      .properties(token, { pageSize: 100 })
-      .then((res) => {
-        setProperties(res.data);
-        setPropertyId((current) => current || (res.data[0]?.id ?? ''));
-      })
-      .catch((e) => setError(e.message));
-  }, [token]);
 
   const loadMonth = useCallback(async () => {
     if (!propertyId) return;
@@ -83,7 +79,6 @@ export function CalendarPainter({ token }: { token: string }) {
     return () => window.removeEventListener('pointerup', stop);
   }, []);
 
-  const property = properties.find((p) => p.id === propertyId);
   const dirty = !sameSet(blocked, savedBlocked);
 
   function toggle(cell: MonthCell, mode: 'add' | 'remove') {
@@ -122,6 +117,7 @@ export function CalendarPainter({ token }: { token: string }) {
         blockedDates: manual,
       });
       setSavedBlocked(new Set(blocked));
+      onChanged?.();
       setMessage(
         `Guardado: ${result.blocked} día(s) bloqueado(s), ${result.released} liberado(s).`,
       );
@@ -137,18 +133,6 @@ export function CalendarPainter({ token }: { token: string }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        <select
-          value={propertyId}
-          onChange={(e) => setPropertyId(e.target.value)}
-          className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm"
-        >
-          {properties.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-
         <button
           onClick={() => setMonthOffset((m) => m - 1)}
           className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm hover:bg-black/5"
@@ -172,16 +156,14 @@ export function CalendarPainter({ token }: { token: string }) {
         </button>
       </div>
 
-      <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <summary className="cursor-pointer text-sm font-medium">
-          Estado de la sincronización automática
-        </summary>
-        <div className="mt-4">
-          <SyncHealth token={token} />
-        </div>
-      </details>
-
-      {property ? <FeedStatus token={token} property={property} onSynced={loadMonth} /> : null}
+      <FeedStatus
+        token={token}
+        property={property}
+        onSynced={() => {
+          void loadMonth();
+          onChanged?.();
+        }}
+      />
 
       {error ? <p className="text-sm text-red-600">{error}</p> : null}
       {message ? <p className="text-sm text-emerald-700">{message}</p> : null}

@@ -6,7 +6,7 @@ import { useAuth } from '@/lib/auth';
 import { WeekGrid } from '@/components/admin/week-grid';
 import { LeadsInbox } from '@/components/admin/leads-inbox';
 import { ProvidersPanel } from '@/components/admin/providers-panel';
-import { CalendarPainter } from '@/components/admin/calendar-painter';
+import { PropertyCalendarList } from '@/components/admin/property-calendar-list';
 import { ProspectsPanel } from '@/components/admin/prospects-panel';
 
 const TABS = [
@@ -80,7 +80,7 @@ export default function AdminDashboard() {
       <main className="mx-auto max-w-7xl px-4 py-6">
         {tab === 'reservas' ? <WeekGrid token={token} /> : null}
         {tab === 'leads' ? <LeadsInbox token={token} /> : null}
-        {tab === 'calendarios' ? <CalendarPainter token={token} /> : null}
+        {tab === 'calendarios' ? <PropertyCalendarList token={token} /> : null}
         {tab === 'proveedores' ? <ProvidersPanel token={token} /> : null}
         {tab === 'prospectos' ? <ProspectsPanel token={token} /> : null}
       </main>
