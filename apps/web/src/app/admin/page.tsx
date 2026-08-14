@@ -1,0 +1,80 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useAuth } from '@/lib/auth';
+import { WeekGrid } from '@/components/admin/week-grid';
+import { LeadsInbox } from '@/components/admin/leads-inbox';
+import { ProvidersPanel } from '@/components/admin/providers-panel';
+
+const TABS = [
+  { id: 'reservas', label: 'Reservas' },
+  { id: 'leads', label: 'Leads' },
+  { id: 'proveedores', label: 'Proveedores' },
+] as const;
+
+type TabId = (typeof TABS)[number]['id'];
+
+/**
+ * One dashboard with tabs over the same Lead/Booking data, sliced per team —
+ * not four separate tools.
+ */
+export default function AdminDashboard() {
+  const { token, user, ready, logout } = useAuth();
+  const router = useRouter();
+  const [tab, setTab] = useState<TabId>('reservas');
+
+  useEffect(() => {
+    if (ready && !token) router.replace('/admin/login');
+  }, [ready, token, router]);
+
+  if (!ready || !token) {
+    return <main className="grid min-h-screen place-items-center text-[var(--muted)]">Cargando…</main>;
+  }
+
+  // Providers have no business seeing the provider-approval queue.
+  const tabs = user?.role === 'PROVIDER' ? TABS.filter((t) => t.id !== 'proveedores') : TABS;
+
+  return (
+    <div className="min-h-screen">
+      <header className="border-b border-[var(--border)] bg-[var(--surface)]">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3">
+          <div>
+            <p className="font-semibold">Panel de operaciones</p>
+            <p className="text-xs text-[var(--muted)]">
+              {user?.name} · {user?.role}
+            </p>
+          </div>
+          <button
+            onClick={logout}
+            className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm hover:bg-black/5"
+          >
+            Salir
+          </button>
+        </div>
+
+        <nav className="mx-auto flex max-w-7xl gap-1 px-4">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={`-mb-px border-b-2 px-4 py-2.5 text-sm font-medium transition ${
+                tab === t.id
+                  ? 'border-[var(--brand)] text-[var(--brand)]'
+                  : 'border-transparent text-[var(--muted)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      <main className="mx-auto max-w-7xl px-4 py-6">
+        {tab === 'reservas' ? <WeekGrid token={token} /> : null}
+        {tab === 'leads' ? <LeadsInbox token={token} /> : null}
+        {tab === 'proveedores' ? <ProvidersPanel token={token} /> : null}
+      </main>
+    </div>
+  );
+}

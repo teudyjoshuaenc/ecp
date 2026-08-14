@@ -1,0 +1,281 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { BookingType, Prisma, PropertyStatus } from '@prisma/client';
+import { PrismaService } from '../../prisma/prisma.service';
+import { addDays, eachDay, formatISODate, nightsBetween } from '../../common/date';
+import { ApiError } from '../../common/errors';
+
+/**
+ * Booking statuses that actually consume inventory. A LEAD is an intention, not
+ * a reservation — it must never make a date look busy.
+ */
+export const BLOCKING_STATUSES = ['CONFIRMED', 'PAID_OFFLINE'] as const;
+
+export interface AvailabilityQuery {
+  checkIn: Date;
+  /** Exclusive. */
+  checkOut: Date;
+  guests?: number;
+  type?: BookingType;
+  propertyType?: string;
+  limit?: number;
+}
+
+export interface AvailableProperty {
+  id: string;
+  slug: string;
+  name: string;
+  type: string;
+  capacity: number;
+  basePrice: string;
+  dayPassPrice: string | null;
+  currency: string;
+  coverPhotoUrl: string | null;
+  /** Sum of nightly prices honouring per-date overrides. */
+  quotedTotal: string;
+  nights: number;
+}
+
+@Injectable()
+export class AvailabilityService {
+  private readonly logger = new Logger(AvailabilityService.name);
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  private assertRange(checkIn: Date, checkOut: Date) {
+    if (checkOut <= checkIn) {
+      throw ApiError.validation('checkOut must be after checkIn', 'checkOut');
+    }
+    if (nightsBetween(checkIn, checkOut) > 365) {
+      throw ApiError.validation('Range cannot exceed 365 nights', 'checkOut');
+    }
+  }
+
+  /**
+   * The hot path: every "¿tienen disponible el 20?" message runs this.
+   * Kept as one SQL round-trip — overlap check, blocked-day check, capacity
+   * filter and price computation all happen in the database.
+   */
+  async search(query: AvailabilityQuery): Promise<AvailableProperty[]> {
+    const { checkIn, checkOut, guests, type = BookingType.OVERNIGHT, limit = 5 } = query;
+    this.assertRange(checkIn, checkOut);
+
+    const nights = nightsBetween(checkIn, checkOut);
+    // A day pass occupies a single calendar day; overnight stays are priced per night.
+    const priceUnits = type === BookingType.DAY_PASS ? 1 : nights;
+
+    // Bind dates as 'YYYY-MM-DD' strings, never as JS Dates. A Date is an
+    // instant, and casting an instant to ::date resolves it in the session
+    // timezone — in America/Santo_Domingo that silently shifts every boundary
+    // back a day and makes adjacent stays look like they overlap.
+    const [inDate, outDate] = [formatISODate(checkIn), formatISODate(checkOut)];
+
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        id: string;
+        slug: string;
+        name: string;
+        type: string;
+        capacity: number;
+        basePrice: Prisma.Decimal;
+        dayPassPrice: Prisma.Decimal | null;
+        currency: string;
+        coverPhotoUrl: string | null;
+        quotedTotal: Prisma.Decimal;
+      }>
+    >`
+      WITH candidate AS (
+        SELECT p.*
+        FROM "properties" p
+        WHERE p."deletedAt" IS NULL
+          AND p."status" = ${PropertyStatus.ACTIVE}::"PropertyStatus"
+          AND (${guests ?? null}::int IS NULL OR p."capacity" >= ${guests ?? null}::int)
+          AND NOT EXISTS (
+            SELECT 1 FROM "bookings" b
+            WHERE b."propertyId" = p."id"
+              AND b."deletedAt" IS NULL
+              AND b."status" = ANY (ARRAY['CONFIRMED','PAID_OFFLINE']::"BookingStatus"[])
+              AND b."type" = ${type}::"BookingType"
+              AND daterange(b."checkIn", b."checkOut", '[)')
+                  && daterange(${inDate}::date, ${outDate}::date, '[)')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "calendar_days" c
+            WHERE c."propertyId" = p."id"
+              AND c."status" <> 'AVAILABLE'::"CalendarStatus"
+              AND c."date" >= ${inDate}::date
+              AND c."date" <  ${outDate}::date
+          )
+      )
+      SELECT
+        c."id"::text,
+        c."slug",
+        c."name",
+        c."type"::text,
+        c."capacity",
+        c."basePrice",
+        c."dayPassPrice",
+        c."currency",
+        (
+          SELECT ph."url" FROM "property_photos" ph
+          WHERE ph."propertyId" = c."id"
+          ORDER BY ph."position" ASC LIMIT 1
+        ) AS "coverPhotoUrl",
+        COALESCE(
+          (
+            SELECT SUM(COALESCE(cd."priceOverride", base.unit))
+            FROM generate_series(
+              ${inDate}::date,
+              ${outDate}::date - INTERVAL '1 day',
+              INTERVAL '1 day'
+            ) AS g(day)
+            LEFT JOIN "calendar_days" cd
+              ON cd."propertyId" = c."id" AND cd."date" = g.day::date
+            CROSS JOIN LATERAL (
+              SELECT CASE
+                WHEN ${type}::"BookingType" = 'DAY_PASS'
+                  THEN COALESCE(c."dayPassPrice", c."basePrice")
+                ELSE c."basePrice"
+              END AS unit
+            ) AS base
+          ),
+          c."basePrice" * ${priceUnits}
+        ) AS "quotedTotal"
+      FROM candidate c
+      ORDER BY c."basePrice" ASC
+      LIMIT ${limit}
+    `;
+
+    return rows.map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      name: r.name,
+      type: r.type,
+      capacity: r.capacity,
+      basePrice: r.basePrice.toFixed(2),
+      dayPassPrice: r.dayPassPrice?.toFixed(2) ?? null,
+      currency: r.currency,
+      coverPhotoUrl: r.coverPhotoUrl,
+      quotedTotal: r.quotedTotal.toFixed(2),
+      nights,
+    }));
+  }
+
+  /** Single-property check used before converting a lead into a booking. */
+  async isAvailable(
+    propertyId: string,
+    checkIn: Date,
+    checkOut: Date,
+    type: BookingType = BookingType.OVERNIGHT,
+    opts: { tx?: Prisma.TransactionClient; excludeBookingId?: string } = {},
+  ): Promise<boolean> {
+    this.assertRange(checkIn, checkOut);
+    const db = opts.tx ?? this.prisma;
+    const [inDate, outDate] = [formatISODate(checkIn), formatISODate(checkOut)];
+
+    const [{ available }] = await db.$queryRaw<Array<{ available: boolean }>>`
+      SELECT NOT EXISTS (
+        SELECT 1 FROM "bookings" b
+        WHERE b."propertyId" = ${propertyId}::uuid
+          AND b."deletedAt" IS NULL
+          AND b."status" = ANY (ARRAY['CONFIRMED','PAID_OFFLINE']::"BookingStatus"[])
+          AND b."type" = ${type}::"BookingType"
+          AND (${opts.excludeBookingId ?? null}::uuid IS NULL OR b."id" <> ${opts.excludeBookingId ?? null}::uuid)
+          AND daterange(b."checkIn", b."checkOut", '[)')
+              && daterange(${inDate}::date, ${outDate}::date, '[)')
+      ) AND NOT EXISTS (
+        SELECT 1 FROM "calendar_days" c
+        WHERE c."propertyId" = ${propertyId}::uuid
+          AND c."status" <> 'AVAILABLE'::"CalendarStatus"
+          AND c."date" >= ${inDate}::date
+          AND c."date" <  ${outDate}::date
+      ) AS available
+    `;
+
+    return available;
+  }
+
+  /**
+   * Day-by-day view for the public property page and the admin calendar editor.
+   * Bounded to 180 days so a crafted query can't ask for a decade.
+   */
+  async calendar(propertyId: string, from: Date, to: Date) {
+    this.assertRange(from, to);
+    if (nightsBetween(from, to) > 180) {
+      throw ApiError.validation('Calendar range cannot exceed 180 days', 'to');
+    }
+
+    const [days, bookings, property] = await Promise.all([
+      this.prisma.calendarDay.findMany({
+        where: { propertyId, date: { gte: from, lt: to } },
+        orderBy: { date: 'asc' },
+      }),
+      this.prisma.booking.findMany({
+        where: {
+          propertyId,
+          deletedAt: null,
+          status: { in: ['CONFIRMED', 'PAID_OFFLINE'] },
+          checkIn: { lt: to },
+          checkOut: { gt: from },
+        },
+        select: { id: true, checkIn: true, checkOut: true, status: true, type: true },
+      }),
+      this.prisma.property.findFirst({
+        where: { id: propertyId, deletedAt: null },
+        select: { basePrice: true, currency: true },
+      }),
+    ]);
+
+    if (!property) throw ApiError.notFound('Property', propertyId);
+
+    const overrides = new Map(days.map((d) => [formatISODate(d.date), d]));
+
+    return eachDay(from, to).map((day) => {
+      const key = formatISODate(day);
+      const override = overrides.get(key);
+      const booking = bookings.find((b) => day >= b.checkIn && day < b.checkOut);
+
+      return {
+        date: key,
+        status: booking ? 'BOOKED' : (override?.status ?? 'AVAILABLE'),
+        price: (override?.priceOverride ?? property.basePrice).toFixed(2),
+        currency: property.currency,
+        bookingId: booking?.id ?? null,
+        note: override?.note ?? null,
+      };
+    });
+  }
+
+  /** Block or unblock a span of days; used by the admin calendar editor. */
+  async setRangeStatus(
+    propertyId: string,
+    from: Date,
+    to: Date,
+    status: 'AVAILABLE' | 'BLOCKED',
+    opts: { priceOverride?: string | null; note?: string | null } = {},
+  ) {
+    this.assertRange(from, to);
+
+    const days = eachDay(from, to);
+    await this.prisma.$transaction(
+      days.map((date) =>
+        this.prisma.calendarDay.upsert({
+          where: { propertyId_date: { propertyId, date } },
+          create: {
+            propertyId,
+            date,
+            status,
+            priceOverride: opts.priceOverride ?? null,
+            note: opts.note ?? null,
+          },
+          update: {
+            status,
+            ...(opts.priceOverride !== undefined ? { priceOverride: opts.priceOverride } : {}),
+            ...(opts.note !== undefined ? { note: opts.note } : {}),
+          },
+        }),
+      ),
+    );
+
+    return { propertyId, from: formatISODate(from), to: formatISODate(addDays(to, -1)), status, days: days.length };
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "espacios-con-piscina",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspaces --if-present",
+    "dev:web": "npm run dev -w @ecp/web",
+    "dev:api": "npm run start:dev -w @ecp/api",
+    "build": "npm run build --workspaces --if-present",
+    "db:up": "docker compose up -d",
+    "db:down": "docker compose down",
+    "db:generate": "npm run generate -w @ecp/db",
+    "db:migrate": "npm run migrate -w @ecp/db",
+    "db:studio": "npm run studio -w @ecp/db",
+    "db:seed": "npm run seed -w @ecp/db"
+  },
+  "devDependencies": {
+    "prettier": "^3.4.2",
+    "typescript": "^5.7.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

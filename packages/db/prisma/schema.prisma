@@ -1,0 +1,632 @@
+// Espacios Con Piscina — data model
+// Dates that represent calendar nights are @db.Date (NOT timestamps) on purpose:
+// hotel nights are calendar days in America/Santo_Domingo, not instants.
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [btree_gist, pg_trgm]
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum PropertyType {
+  VILLA
+  FINCA
+  CASA
+  SALON_EVENTOS
+}
+
+enum OwnerType {
+  IN_HOUSE
+  PROVIDER
+}
+
+enum PropertyStatus {
+  DRAFT
+  ACTIVE
+  INACTIVE
+}
+
+enum ProviderStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  INACTIVE
+}
+
+enum CalendarStatus {
+  AVAILABLE
+  BLOCKED
+  BOOKED
+}
+
+enum BookingType {
+  OVERNIGHT
+  DAY_PASS
+  EVENT
+  BUFFET
+}
+
+enum BookingStatus {
+  LEAD
+  CONFIRMED
+  PAID_OFFLINE
+  CANCELLED
+  NO_SHOW
+}
+
+enum LeadSource {
+  WHATSAPP
+  WEB
+  AIRBNB_REFERRAL
+  TIKTOK
+  INSTAGRAM
+  WALK_IN
+}
+
+enum LeadTopic {
+  VILLA_RENTAL
+  SOCIAL_POST
+  EVENT
+  BUFFET
+  EXISTING_RESERVATION
+  PROVIDER_SIGNUP
+  OTHER
+}
+
+enum LeadStatus {
+  NEW
+  ASSIGNED
+  IN_PROGRESS
+  WON
+  LOST
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  STAFF
+  PROVIDER
+}
+
+enum ConversationState {
+  IDLE
+  MENU
+  RENTAL_DATES
+  RENTAL_GUESTS
+  RENTAL_PICK_PROPERTY
+  SOCIAL_IDENTIFY
+  EVENT_DETAILS
+  EVENT_PICK_PACKAGE
+  BUFFET_DETAILS
+  RESERVATION_LOOKUP
+  PROVIDER_SIGNUP
+  HANDED_OFF
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum OutboundStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
+enum VendorRole {
+  DJ
+  DECORACION
+  FOTOGRAFIA
+  RENTAL
+  SEGURIDAD
+  TRANSPORTE
+  ANIMACION
+  OTRO
+}
+
+enum AssignmentStatus {
+  PENDING
+  CONTACTED
+  CONFIRMED
+  DECLINED
+}
+
+enum ChefPrepStatus {
+  ASSIGNED
+  CONFIRMED
+  SHOPPING_DONE
+  PREPPED
+  DELIVERED
+}
+
+// ---------------------------------------------------------------------------
+// People & access
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique
+  name         String
+  passwordHash String?
+  role         UserRole  @default(STAFF)
+  phone        String?
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+
+  // Set only for role = PROVIDER; scopes every query to this provider's rows.
+  providerId String?   @unique @db.Uuid
+  provider   Provider? @relation(fields: [providerId], references: [id])
+
+  assignedLeads    Lead[]         @relation("LeadAssignee")
+  auditLogs        AuditLog[]
+  ownedBookings    Booking[]      @relation("BookingOwner")
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([role])
+  @@map("users")
+}
+
+model Provider {
+  id             String         @id @default(uuid()) @db.Uuid
+  name           String
+  contactName    String?
+  whatsappPhone  String         @unique
+  email          String?
+  status         ProviderStatus @default(PENDING)
+  commissionPct  Decimal?       @db.Decimal(5, 2)
+  notes          String?
+
+  // Raw payload captured by the bot during menu option 6, before approval.
+  signupPayload  Json?
+  approvedAt     DateTime?
+
+  properties Property[]
+  user       User?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([status])
+  @@map("providers")
+}
+
+// ---------------------------------------------------------------------------
+// Inventory
+// ---------------------------------------------------------------------------
+
+model Property {
+  id          String         @id @default(uuid()) @db.Uuid
+  slug        String         @unique
+  name        String
+  type        PropertyType
+  status      PropertyStatus @default(DRAFT)
+  ownerType   OwnerType      @default(IN_HOUSE)
+
+  description String?
+  address     String?
+  city        String?
+  lat         Decimal?       @db.Decimal(9, 6)
+  lng         Decimal?       @db.Decimal(9, 6)
+
+  capacity        Int
+  bedrooms        Int?
+  bathrooms       Int?
+  amenities       String[]   @default([])
+
+  // Money is Decimal, never Float. Currency is DOP unless stated.
+  basePrice       Decimal    @db.Decimal(12, 2)
+  dayPassPrice    Decimal?   @db.Decimal(12, 2)
+  cleaningFee     Decimal?   @db.Decimal(12, 2)
+  currency        String     @default("DOP")
+
+  // Airbnb's iCal export is a sanctioned integration (unlike scraping).
+  icalImportUrl   String?
+  icalLastSyncAt  DateTime?
+
+  // Short code used in TikTok/IG bio links: wa.me/...?text=REF-A12
+  refCode         String?    @unique
+
+  providerId String?   @db.Uuid
+  provider   Provider? @relation(fields: [providerId], references: [id])
+
+  photos       PropertyPhoto[]
+  calendarDays CalendarDay[]
+  bookings     Booking[]
+  leads        Lead[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([status, type])
+  @@index([providerId])
+  @@map("properties")
+}
+
+model PropertyPhoto {
+  id         String   @id @default(uuid()) @db.Uuid
+  propertyId String   @db.Uuid
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  storageKey String
+  url        String
+  alt        String?
+  width      Int?
+  height     Int?
+  position   Int      @default(0)
+
+  createdAt DateTime @default(now())
+
+  @@index([propertyId, position])
+  @@map("property_photos")
+}
+
+/// One row per property per calendar day. Holds manual blocks and price
+/// overrides. Actual reservations live in Booking as a daterange; availability
+/// = no blocking CalendarDay AND no overlapping active Booking.
+model CalendarDay {
+  id         String   @id @default(uuid()) @db.Uuid
+  propertyId String   @db.Uuid
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  date          DateTime       @db.Date
+  status        CalendarStatus @default(AVAILABLE)
+  priceOverride Decimal?       @db.Decimal(12, 2)
+  note          String?
+
+  /// Set when the block came from an external iCal feed, so local edits survive resync.
+  externalUid String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([propertyId, date])
+  @@index([propertyId, date, status])
+  @@map("calendar_days")
+}
+
+// ---------------------------------------------------------------------------
+// Demand
+// ---------------------------------------------------------------------------
+
+model Booking {
+  id        String @id @default(uuid()) @db.Uuid
+  /// Human-friendly code the guest quotes back on WhatsApp (menu option 5).
+  code      String @unique
+
+  propertyId String?   @db.Uuid
+  property   Property? @relation(fields: [propertyId], references: [id])
+
+  guestName    String
+  guestPhone   String
+  guestEmail   String?
+  guestCount   Int
+
+  type   BookingType
+  status BookingStatus @default(LEAD)
+  source LeadSource    @default(WHATSAPP)
+
+  /// checkIn inclusive, checkOut exclusive — matches Postgres daterange '[)'.
+  checkIn  DateTime @db.Date
+  checkOut DateTime @db.Date
+
+  // Payments are collected outside the system; we only record what was collected.
+  currency       String    @default("DOP")
+  totalAmount    Decimal   @db.Decimal(12, 2)
+  depositAmount  Decimal   @default(0) @db.Decimal(12, 2)
+  depositPaidAt  DateTime?
+  balancePaidAt  DateTime?
+  paymentNote    String?
+
+  eventPackageId String?       @db.Uuid
+  eventPackage   EventPackage? @relation(fields: [eventPackageId], references: [id])
+  buffetPlanId   String?       @db.Uuid
+  buffetPlan     BuffetPlan?   @relation(fields: [buffetPlanId], references: [id])
+
+  ownerUserId String? @db.Uuid
+  ownerUser   User?   @relation("BookingOwner", fields: [ownerUserId], references: [id])
+
+  notes String?
+
+  /// Optimistic concurrency for concurrent staff edits (If-Match / version).
+  version Int @default(0)
+
+  lead             Lead?
+  vendorAssignments EventVendorAssignment[]
+  chefAssignments   ChefAssignment[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  cancelledAt DateTime?
+  deletedAt DateTime?
+
+  @@index([status, checkIn])
+  @@index([propertyId, checkIn, checkOut])
+  @@index([guestPhone])
+  @@map("bookings")
+}
+
+model Lead {
+  id     String     @id @default(uuid()) @db.Uuid
+  source LeadSource
+  topic  LeadTopic
+  status LeadStatus @default(NEW)
+
+  contactName  String?
+  contactPhone String
+  message      String?
+  /// Whatever the bot collected before handoff: dates, guests, budget, ref code.
+  context      Json?
+
+  propertyId String?   @db.Uuid
+  property   Property? @relation(fields: [propertyId], references: [id])
+
+  assignedUserId String? @db.Uuid
+  assignedUser   User?   @relation("LeadAssignee", fields: [assignedUserId], references: [id])
+
+  conversationId String?              @db.Uuid
+  conversation   WhatsappConversation? @relation(fields: [conversationId], references: [id])
+
+  bookingId String?  @unique @db.Uuid
+  booking   Booking? @relation(fields: [bookingId], references: [id])
+
+  firstRespondedAt DateTime?
+  closedAt         DateTime?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([status, createdAt])
+  @@index([assignedUserId, status])
+  @@index([source, topic])
+  @@map("leads")
+}
+
+// ---------------------------------------------------------------------------
+// Catalog: events & buffet
+// ---------------------------------------------------------------------------
+
+model EventPackage {
+  id          String  @id @default(uuid()) @db.Uuid
+  slug        String  @unique
+  name        String
+  description String?
+  isActive    Boolean @default(true)
+
+  minGuests Int?
+  maxGuests Int?
+  includes  String[] @default([])
+
+  tiers    EventPackageTier[]
+  bookings Booking[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@map("event_packages")
+}
+
+model EventPackageTier {
+  id             String       @id @default(uuid()) @db.Uuid
+  eventPackageId String       @db.Uuid
+  eventPackage   EventPackage @relation(fields: [eventPackageId], references: [id], onDelete: Cascade)
+
+  name      String
+  upToGuests Int
+  price     Decimal @db.Decimal(12, 2)
+  currency  String  @default("DOP")
+
+  @@unique([eventPackageId, upToGuests])
+  @@map("event_package_tiers")
+}
+
+model BuffetPlan {
+  id            String   @id @default(uuid()) @db.Uuid
+  slug          String   @unique
+  name          String
+  description   String?
+  isActive      Boolean  @default(true)
+  menuItems     String[] @default([])
+  pricePerPerson Decimal @db.Decimal(12, 2)
+  currency      String   @default("DOP")
+  minGuests     Int      @default(1)
+
+  bookings Booking[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@map("buffet_plans")
+}
+
+// ---------------------------------------------------------------------------
+// Ops: vendors & kitchen
+// ---------------------------------------------------------------------------
+
+model EventVendor {
+  id       String     @id @default(uuid()) @db.Uuid
+  name     String
+  role     VendorRole
+  phone    String?
+  email    String?
+  notes    String?
+  isActive Boolean    @default(true)
+
+  assignments EventVendorAssignment[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([role, isActive])
+  @@map("event_vendors")
+}
+
+model EventVendorAssignment {
+  id        String @id @default(uuid()) @db.Uuid
+  bookingId String @db.Uuid
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  vendorId  String @db.Uuid
+  vendor    EventVendor @relation(fields: [vendorId], references: [id])
+
+  status AssignmentStatus @default(PENDING)
+  fee    Decimal?         @db.Decimal(12, 2)
+  notes  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([bookingId, vendorId])
+  @@index([status])
+  @@map("event_vendor_assignments")
+}
+
+model Chef {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  phone     String?
+  specialty String?
+  isActive  Boolean  @default(true)
+
+  assignments ChefAssignment[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@map("chefs")
+}
+
+model ChefAssignment {
+  id        String  @id @default(uuid()) @db.Uuid
+  bookingId String  @db.Uuid
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  chefId    String  @db.Uuid
+  chef      Chef    @relation(fields: [chefId], references: [id])
+
+  status ChefPrepStatus @default(ASSIGNED)
+  notes  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([bookingId, chefId])
+  @@index([status])
+  @@map("chef_assignments")
+}
+
+// ---------------------------------------------------------------------------
+// WhatsApp
+// ---------------------------------------------------------------------------
+
+/// One row per phone number. Holds the state machine cursor + collected context.
+model WhatsappConversation {
+  id    String @id @default(uuid()) @db.Uuid
+  phone String @unique
+
+  state   ConversationState @default(IDLE)
+  context Json              @default("{}")
+
+  /// Meta only allows free-form replies within 24h of the user's last message.
+  /// After this, outbound must be an approved template.
+  lastInboundAt  DateTime?
+  lastOutboundAt DateTime?
+  expiresAt      DateTime?
+
+  /// Bot stops auto-replying once a human takes the thread.
+  assignedToHuman Boolean @default(false)
+
+  displayName String?
+
+  messages WhatsappMessage[]
+  leads    Lead[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([state, updatedAt])
+  @@map("whatsapp_conversations")
+}
+
+/// Every inbound/outbound message. `waMessageId` unique = webhook idempotency:
+/// Meta retries deliveries, and a duplicate insert must not create a second lead.
+model WhatsappMessage {
+  id             String               @id @default(uuid()) @db.Uuid
+  conversationId String               @db.Uuid
+  conversation   WhatsappConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  waMessageId String           @unique
+  direction   MessageDirection
+  type        String           @default("text")
+  body        String?
+  /// Raw Meta payload, kept short-term for debugging. Purge per retention policy.
+  payload     Json?
+
+  /// Media arrives as an id; the URL expires in minutes, so a worker downloads
+  /// it to object storage immediately and records the key here.
+  mediaId    String?
+  storageKey String?
+
+  status      OutboundStatus?
+  templateName String?
+  errorMessage String?
+
+  createdAt DateTime @default(now())
+
+  @@index([conversationId, createdAt])
+  @@map("whatsapp_messages")
+}
+
+// ---------------------------------------------------------------------------
+// Cross-cutting
+// ---------------------------------------------------------------------------
+
+/// Dedupe table for POST endpoints that create real-world things.
+model IdempotencyKey {
+  key       String   @id
+  scope     String
+  response  Json
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("idempotency_keys")
+}
+
+model AuditLog {
+  id       String  @id @default(uuid()) @db.Uuid
+  actorId  String? @db.Uuid
+  actor    User?   @relation(fields: [actorId], references: [id])
+
+  action     String
+  entityType String
+  entityId   String?
+  before     Json?
+  after      Json?
+  /// Ties an admin action back to the WhatsApp thread that caused it.
+  correlationId String?
+
+  createdAt DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}

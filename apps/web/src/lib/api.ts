@@ -1,0 +1,288 @@
+/**
+ * Single place that knows how to talk to the API. Errors come back in one
+ * machine-readable shape, so callers branch on `error_code`, never on a string.
+ */
+
+export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3333/api/v1';
+
+export interface ApiErrorBody {
+  error_code: string;
+  message: string;
+  field?: string;
+}
+
+export class ApiRequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly body: ApiErrorBody,
+  ) {
+    super(body.message);
+  }
+}
+
+interface FetchOptions extends RequestInit {
+  token?: string | null;
+  /** Seconds of ISR caching for public GETs; omit for no caching. */
+  revalidate?: number;
+}
+
+export async function apiFetch<T>(path: string, options: FetchOptions = {}): Promise<T> {
+  const { token, revalidate, headers, ...init } = options;
+
+  const res = await fetch(`${API_URL}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...headers,
+    },
+    ...(revalidate !== undefined ? { next: { revalidate } } : { cache: 'no-store' }),
+  });
+
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({
+      error_code: 'INTERNAL',
+      message: res.statusText,
+    }))) as ApiErrorBody;
+    throw new ApiRequestError(res.status, body);
+  }
+
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+// ---------------------------------------------------------------------------
+// Domain types (mirrors the API responses we actually consume)
+// ---------------------------------------------------------------------------
+
+export interface Photo {
+  id: string;
+  url: string;
+  alt: string | null;
+  position: number;
+}
+
+export interface Property {
+  id: string;
+  slug: string;
+  name: string;
+  type: 'VILLA' | 'FINCA' | 'CASA' | 'SALON_EVENTOS';
+  description: string | null;
+  city: string | null;
+  capacity: number;
+  bedrooms: number | null;
+  bathrooms: number | null;
+  amenities: string[];
+  basePrice: string;
+  dayPassPrice: string | null;
+  cleaningFee: string | null;
+  currency: string;
+  refCode: string | null;
+  photos: Photo[];
+}
+
+export interface Paginated<T> {
+  data: T[];
+  meta: { page: number; pageSize: number; total: number; totalPages: number };
+}
+
+export interface AvailableProperty {
+  id: string;
+  slug: string;
+  name: string;
+  type: string;
+  capacity: number;
+  basePrice: string;
+  dayPassPrice: string | null;
+  currency: string;
+  coverPhotoUrl: string | null;
+  quotedTotal: string;
+  nights: number;
+}
+
+export interface CalendarDay {
+  date: string;
+  status: 'AVAILABLE' | 'BLOCKED' | 'BOOKED';
+  price: string;
+  currency: string;
+  bookingId: string | null;
+  note: string | null;
+}
+
+export interface EventPackage {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  minGuests: number | null;
+  maxGuests: number | null;
+  includes: string[];
+  tiers: Array<{ id: string; name: string; upToGuests: number; price: string; currency: string }>;
+}
+
+export interface BuffetPlan {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  menuItems: string[];
+  pricePerPerson: string;
+  currency: string;
+  minGuests: number;
+}
+
+export interface WeeklyBooking {
+  id: string;
+  code: string;
+  propertyId: string | null;
+  propertyName: string | null;
+  guestName: string;
+  guestCount: number;
+  status: 'LEAD' | 'CONFIRMED' | 'PAID_OFFLINE' | 'CANCELLED' | 'NO_SHOW';
+  type: 'OVERNIGHT' | 'DAY_PASS' | 'EVENT' | 'BUFFET';
+  source: string;
+  checkIn: string;
+  checkOut: string;
+  totalAmount: string;
+  depositAmount: string;
+  currency: string;
+}
+
+export interface WeeklyView {
+  weekStart: string;
+  weekEnd: string;
+  days: string[];
+  bookings: WeeklyBooking[];
+  needsAttention: Array<{ bookingId: string; code: string; reason: string; checkIn: string }>;
+}
+
+export interface Lead {
+  id: string;
+  source: string;
+  topic: string;
+  status: 'NEW' | 'ASSIGNED' | 'IN_PROGRESS' | 'WON' | 'LOST';
+  contactName: string | null;
+  contactPhone: string;
+  message: string | null;
+  createdAt: string;
+  firstRespondedAt: string | null;
+  property: { id: string; name: string; slug: string } | null;
+  assignedUser: { id: string; name: string } | null;
+  booking: { id: string; code: string; status: string } | null;
+}
+
+export interface Provider {
+  id: string;
+  name: string;
+  contactName: string | null;
+  whatsappPhone: string;
+  email: string | null;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'INACTIVE';
+  commissionPct: string | null;
+  createdAt: string;
+  properties: Array<{ id: string; name: string; status: string }>;
+}
+
+// ---------------------------------------------------------------------------
+// Public endpoints
+// ---------------------------------------------------------------------------
+
+export const publicApi = {
+  properties: (params: Record<string, string | number | undefined> = {}) =>
+    apiFetch<Paginated<Property>>(`/properties${qs(params)}`, { revalidate: 300 }),
+
+  property: (slug: string) => apiFetch<Property>(`/properties/${slug}`, { revalidate: 300 }),
+
+  availability: (params: { checkIn: string; checkOut: string; guests?: number }) =>
+    apiFetch<AvailableProperty[]>(`/availability/search${qs(params)}`),
+
+  calendar: (propertyId: string, from: string, to: string) =>
+    apiFetch<CalendarDay[]>(`/availability/properties/${propertyId}/calendar${qs({ from, to })}`, {
+      revalidate: 60,
+    }),
+
+  eventPackages: () => apiFetch<EventPackage[]>('/event-packages', { revalidate: 600 }),
+
+  buffetPlans: () => apiFetch<BuffetPlan[]>('/buffet-plans', { revalidate: 600 }),
+
+  createLead: (body: {
+    contactName: string;
+    contactPhone: string;
+    message?: string;
+    propertyId?: string;
+    topic?: string;
+  }) =>
+    apiFetch<{ id: string; status: string; createdAt: string }>('/leads', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      // A retried submit must not create a second lead.
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+    }),
+};
+
+// ---------------------------------------------------------------------------
+// Admin endpoints
+// ---------------------------------------------------------------------------
+
+export const adminApi = {
+  login: (email: string, password: string) =>
+    apiFetch<{ accessToken: string; user: { id: string; name: string; email: string; role: string } }>(
+      '/auth/login',
+      { method: 'POST', body: JSON.stringify({ email, password }) },
+    ),
+
+  week: (token: string, params: { week?: string; propertyId?: string } = {}) =>
+    apiFetch<WeeklyView>(`/admin/bookings/week${qs(params)}`, { token }),
+
+  leads: (token: string, params: Record<string, string | number | undefined> = {}) =>
+    apiFetch<Paginated<Lead>>(`/admin/leads${qs(params)}`, { token }),
+
+  updateLead: (token: string, id: string, body: Record<string, unknown>) =>
+    apiFetch<Lead>(`/admin/leads/${id}`, { token, method: 'PATCH', body: JSON.stringify(body) }),
+
+  providers: (token: string, params: Record<string, string | number | undefined> = {}) =>
+    apiFetch<Paginated<Provider>>(`/admin/providers${qs(params)}`, { token }),
+
+  approveProvider: (token: string, id: string, commissionPct?: number) =>
+    apiFetch<Provider>(`/admin/providers/${id}/approve`, {
+      token,
+      method: 'POST',
+      body: JSON.stringify({ createLogin: false, ...(commissionPct ? { commissionPct } : {}) }),
+    }),
+
+  rejectProvider: (token: string, id: string, notes?: string) =>
+    apiFetch<Provider>(`/admin/providers/${id}/reject`, {
+      token,
+      method: 'POST',
+      body: JSON.stringify({ notes }),
+    }),
+
+  properties: (token: string, params: Record<string, string | number | undefined> = {}) =>
+    apiFetch<Paginated<Property & { status: string }>>(`/admin/properties${qs(params)}`, { token }),
+
+  setCalendar: (
+    token: string,
+    propertyId: string,
+    body: { from: string; to: string; status: 'AVAILABLE' | 'BLOCKED'; note?: string },
+  ) =>
+    apiFetch(`/admin/properties/${propertyId}/calendar`, {
+      token,
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateBooking: (token: string, id: string, body: Record<string, unknown>, version?: number) =>
+    apiFetch(`/admin/bookings/${id}`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(body),
+      // Two admins editing the same booking must not clobber each other.
+      ...(version !== undefined ? { headers: { 'If-Match': String(version) } } : {}),
+    }),
+};
+
+function qs(params: Record<string, string | number | undefined>): string {
+  const entries = Object.entries(params).filter(([, v]) => v !== undefined && v !== '');
+  if (!entries.length) return '';
+  return `?${new URLSearchParams(entries.map(([k, v]) => [k, String(v)])).toString()}`;
+}
