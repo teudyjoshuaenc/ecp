@@ -125,6 +125,14 @@ enum ProspectStatus {
   LOST
 }
 
+enum CalendarSource {
+  NONE
+  /// Owner-published iCal export. Preferred: stable, and the owner opted in.
+  ICAL
+  /// Public listing availability. Fragile by nature — see AirbnbSourceService.
+  AIRBNB
+}
+
 enum CalendarSyncStatus {
   OK
   FAILED
@@ -294,15 +302,22 @@ model Property {
   cleaningFee     Decimal?   @db.Decimal(12, 2)
   currency        String     @default("DOP")
 
-  // Airbnb/VRBO/Booking all publish a per-listing iCal export from the owner's
-  // own dashboard. That is a supported integration and the only calendar feed we
-  // consume — we never scrape a listing page.
-  icalImportUrl    String?
-  icalLastSyncAt   DateTime?
-  icalSyncStatus   CalendarSyncStatus @default(NEVER_RUN)
-  icalSyncError    String?
+  // Where this property's occupied dates come from. ICAL is preferred and is
+  // the owner-published export; AIRBNB reads the same public availability the
+  // listing page shows, for owners who cannot produce that export.
+  calendarSource      CalendarSource     @default(NONE)
+
+  /// iCal export URL, copied by the owner from their own listing dashboard.
+  icalImportUrl       String?
+
+  /// Numeric listing id from an airbnb.com/rooms/<id> URL.
+  airbnbListingId     String?
+
+  calendarLastSyncAt  DateTime?
+  calendarSyncStatus  CalendarSyncStatus @default(NEVER_RUN)
+  calendarSyncError   String?
   /// Blocks imported on the last successful sync, for the admin health signal.
-  icalEventCount   Int                @default(0)
+  calendarBlockCount  Int                @default(0)
 
   // Short code used in TikTok/IG bio links: wa.me/...?text=REF-A12
   refCode         String?    @unique

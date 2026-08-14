@@ -186,12 +186,23 @@ export interface Provider {
 export interface AdminProperty extends Property {
   status: string;
   providerId: string | null;
+  calendarSource: 'NONE' | 'ICAL' | 'AIRBNB';
   icalImportUrl: string | null;
-  icalLastSyncAt: string | null;
-  icalSyncStatus: 'OK' | 'FAILED' | 'NEVER_RUN';
-  icalSyncError: string | null;
-  icalEventCount: number;
+  airbnbListingId: string | null;
+  calendarLastSyncAt: string | null;
+  calendarSyncStatus: 'OK' | 'FAILED' | 'NEVER_RUN';
+  calendarSyncError: string | null;
+  calendarBlockCount: number;
   provider?: { id: string; name: string } | null;
+}
+
+export interface SyncResult {
+  propertyId: string;
+  source: 'ICAL' | 'AIRBNB';
+  blocks: number;
+  daysBlocked: number;
+  daysReleased: number;
+  syncedAt: string;
 }
 
 export interface Prospect {
@@ -305,18 +316,24 @@ export const adminApi = {
       { token, method: 'POST', body: JSON.stringify(body) },
     ),
 
-  setIcalFeed: (token: string, propertyId: string, icalImportUrl: string | null) =>
-    apiFetch<{ events?: number; daysBlocked?: number }>(`/admin/properties/${propertyId}/ical`, {
+  setCalendarSource: (
+    token: string,
+    propertyId: string,
+    body:
+      | { source: 'NONE' }
+      | { source: 'ICAL'; icalImportUrl: string }
+      | { source: 'AIRBNB'; airbnbListing: string },
+  ) =>
+    apiFetch<SyncResult & { cleared?: boolean }>(
+      `/admin/properties/${propertyId}/calendar-source`,
+      { token, method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  syncCalendar: (token: string, propertyId: string) =>
+    apiFetch<SyncResult>(`/admin/properties/${propertyId}/calendar-source/sync`, {
       token,
       method: 'POST',
-      body: JSON.stringify({ icalImportUrl }),
     }),
-
-  syncIcal: (token: string, propertyId: string) =>
-    apiFetch<{ events: number; daysBlocked: number; daysReleased: number }>(
-      `/admin/properties/${propertyId}/ical/sync`,
-      { token, method: 'POST' },
-    ),
 
   prospects: (token: string, params: Record<string, string | number | undefined> = {}) =>
     apiFetch<Paginated<Prospect>>(`/admin/prospects${qs(params)}`, { token }),

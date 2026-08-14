@@ -236,26 +236,37 @@ function FeedStatus({
   property: AdminProperty;
   onSynced: () => void;
 }) {
-  const [url, setUrl] = useState(property.icalImportUrl ?? '');
+  const [source, setSource] = useState<AdminProperty['calendarSource']>(property.calendarSource);
+  const [icalUrl, setIcalUrl] = useState(property.icalImportUrl ?? '');
+  const [listing, setListing] = useState(property.airbnbListingId ?? '');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setUrl(property.icalImportUrl ?? '');
+    setSource(property.calendarSource);
+    setIcalUrl(property.icalImportUrl ?? '');
+    setListing(property.airbnbListingId ?? '');
     setResult(null);
     setError(null);
-  }, [property.id, property.icalImportUrl]);
+  }, [property.id, property.calendarSource, property.icalImportUrl, property.airbnbListingId]);
 
   async function connect() {
     setBusy(true);
     setError(null);
     try {
-      const res = await adminApi.setIcalFeed(token, property.id, url || null);
+      const body =
+        source === 'ICAL'
+          ? ({ source: 'ICAL', icalImportUrl: icalUrl } as const)
+          : source === 'AIRBNB'
+            ? ({ source: 'AIRBNB', airbnbListing: listing } as const)
+            : ({ source: 'NONE' } as const);
+
+      const res = await adminApi.setCalendarSource(token, property.id, body);
       setResult(
-        url
-          ? `Conectado: ${res.events ?? 0} evento(s), ${res.daysBlocked ?? 0} día(s) importado(s).`
-          : 'Calendario externo desconectado.',
+        source === 'NONE'
+          ? 'Calendario externo desconectado.'
+          : `Conectado: ${res.blocks ?? 0} noche(s) ocupada(s) importada(s).`,
       );
       onSynced();
     } catch (e) {
@@ -269,7 +280,7 @@ function FeedStatus({
     setBusy(true);
     setError(null);
     try {
-      const res = await adminApi.syncIcal(token, property.id);
+      const res = await adminApi.syncCalendar(token, property.id);
       setResult(`Actualizado: +${res.daysBlocked} / -${res.daysReleased} día(s).`);
       onSynced();
     } catch (e) {
@@ -278,6 +289,8 @@ function FeedStatus({
       setBusy(false);
     }
   }
+
+  const connected = property.calendarSource !== 'NONE';
 
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
@@ -294,22 +307,46 @@ function FeedStatus({
         </a>
       </div>
 
-      <div className="mt-3 flex flex-wrap gap-2">
-        <input
-          type="url"
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          placeholder="https://www.airbnb.com/calendar/ical/12345.ics?s=…"
-          className="min-w-64 flex-1 rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm"
-        />
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <select
+          value={source}
+          onChange={(e) => setSource(e.target.value as AdminProperty['calendarSource'])}
+          className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm"
+        >
+          <option value="NONE">Sin calendario externo</option>
+          <option value="ICAL">Enlace iCal del propietario</option>
+          <option value="AIRBNB">Anuncio de Airbnb</option>
+        </select>
+
+        {source === 'ICAL' ? (
+          <input
+            type="url"
+            value={icalUrl}
+            onChange={(e) => setIcalUrl(e.target.value)}
+            placeholder="https://www.airbnb.com/calendar/ical/12345.ics?s=…"
+            className="min-w-64 flex-1 rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm"
+          />
+        ) : null}
+
+        {source === 'AIRBNB' ? (
+          <input
+            type="text"
+            value={listing}
+            onChange={(e) => setListing(e.target.value)}
+            placeholder="https://www.airbnb.com/rooms/1234567890"
+            className="min-w-64 flex-1 rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm"
+          />
+        ) : null}
+
         <button
           onClick={() => void connect()}
           disabled={busy}
           className="rounded-lg bg-[var(--brand)] px-3 py-1.5 text-sm font-medium text-white hover:bg-[var(--brand-strong)] disabled:opacity-50"
         >
-          {busy ? '…' : 'Conectar'}
+          {busy ? '…' : 'Guardar'}
         </button>
-        {property.icalImportUrl ? (
+
+        {connected ? (
           <button
             onClick={() => void resync()}
             disabled={busy}
@@ -320,8 +357,23 @@ function FeedStatus({
         ) : null}
       </div>
 
-      {property.icalSyncError ? (
-        <p className="mt-2 text-xs text-red-600">Último error: {property.icalSyncError}</p>
+      {source === 'ICAL' ? (
+        <p className="mt-2 text-xs text-[var(--muted)]">
+          Opción preferida: el propietario la publica desde su panel y no se rompe.
+        </p>
+      ) : null}
+
+      {source === 'AIRBNB' ? (
+        <p className="mt-2 text-xs text-amber-700">
+          Alternativa para propietarios que no pueden dar el enlace iCal. Lee la disponibilidad
+          pública del anuncio, así que solo sabe si un día está ocupado, no por qué — y puede dejar
+          de funcionar cuando Airbnb cambie su web. Si falla, verás el error aquí y podrás marcar las
+          fechas a mano.
+        </p>
+      ) : null}
+
+      {property.calendarSyncError ? (
+        <p className="mt-2 text-xs text-red-600">Último error: {property.calendarSyncError}</p>
       ) : null}
       {result ? <p className="mt-2 text-xs text-emerald-700">{result}</p> : null}
       {error ? <p className="mt-2 text-xs text-red-600">{error}</p> : null}
@@ -330,15 +382,16 @@ function FeedStatus({
 }
 
 function StatusPill({ property }: { property: AdminProperty }) {
-  if (property.icalSyncStatus === 'OK') {
+  if (property.calendarSyncStatus === 'OK') {
+    const label = property.calendarSource === 'AIRBNB' ? 'Airbnb' : 'iCal';
     return (
       <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-900">
-        Sincronizado{' '}
-        {property.icalLastSyncAt ? formatDate(property.icalLastSyncAt.slice(0, 10)) : ''}
+        {label} · sincronizado{' '}
+        {property.calendarLastSyncAt ? formatDate(property.calendarLastSyncAt.slice(0, 10)) : ''}
       </span>
     );
   }
-  if (property.icalSyncStatus === 'FAILED') {
+  if (property.calendarSyncStatus === 'FAILED') {
     return <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs text-rose-900">Con error</span>;
   }
   return (
@@ -371,7 +424,7 @@ function toCell(day: CalendarDay): MonthCell {
   const locked: MonthCell['locked'] =
     day.status === 'BOOKED'
       ? 'BOOKED'
-      : day.note?.includes('calendario externo')
+      : day.note?.match(/calendario externo|Airbnb/)
         ? 'EXTERNAL'
         : null;
 

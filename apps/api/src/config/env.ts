@@ -22,6 +22,13 @@ const envSchema = z.object({
   WHATSAPP_APP_SECRET: z.string().default(''),
   WHATSAPP_GRAPH_VERSION: z.string().default('v21.0'),
 
+  // Airbnb public availability fallback. The query hash is pinned to a
+  // deployed frontend build and rotates without notice, so it lives here:
+  // when it breaks, it is a config change rather than a redeploy.
+  AIRBNB_API_KEY: z.string().default(''),
+  AIRBNB_PDP_QUERY_HASH: z.string().default(''),
+  AIRBNB_USER_AGENT: z.string().default(''),
+
   S3_ENDPOINT: z.string().default(''),
   S3_REGION: z.string().default('us-east-1'),
   S3_BUCKET: z.string().default('ecp-media'),

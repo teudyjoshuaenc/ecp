@@ -3,7 +3,7 @@ import { Test } from '@nestjs/testing';
 import * as crypto from 'node:crypto';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
-import { IcalSyncService } from '../src/modules/ical/ical-sync.service';
+import { CalendarSyncService } from '../src/modules/ical/calendar-sync.service';
 import { AvailabilityService } from '../src/modules/availability/availability.service';
 import { formatISODate, parseISODate } from '../src/common/date';
 
@@ -41,7 +41,7 @@ function feedWith(ranges: Array<[string, string]>): string {
 describe('Calendar sync (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
-  let ical: IcalSyncService;
+  let ical: CalendarSyncService;
   let availability: AvailabilityService;
   let propertyId: string;
 
@@ -56,7 +56,7 @@ describe('Calendar sync (e2e)', () => {
     await app.init();
 
     prisma = app.get(PrismaService);
-    ical = app.get(IcalSyncService);
+    ical = app.get(CalendarSyncService);
     availability = app.get(AvailabilityService);
 
     const property = await prisma.property.create({
@@ -67,6 +67,7 @@ describe('Calendar sync (e2e)', () => {
         status: 'ACTIVE',
         capacity: 10,
         basePrice: '10000.00',
+        calendarSource: 'ICAL',
         icalImportUrl: 'https://www.airbnb.com/calendar/ical/test.ics',
       },
     });
@@ -99,7 +100,7 @@ describe('Calendar sync (e2e)', () => {
       mockFeed(feedWith([[day(0), day(3)]]));
 
       const result = await ical.syncProperty(propertyId);
-      expect(result.events).toBe(1);
+      expect(result.blocks).toBe(3);
       expect(result.daysBlocked).toBe(3);
 
       const blocked = await prisma.calendarDay.findMany({
@@ -150,8 +151,8 @@ describe('Calendar sync (e2e)', () => {
       await expect(ical.syncProperty(propertyId)).rejects.toThrow();
 
       const property = await prisma.property.findUniqueOrThrow({ where: { id: propertyId } });
-      expect(property.icalSyncStatus).toBe('FAILED');
-      expect(property.icalSyncError).toBeTruthy();
+      expect(property.calendarSyncStatus).toBe('FAILED');
+      expect(property.calendarSyncError).toBeTruthy();
     });
 
     it('refuses a feed URL pointed at our own network', async () => {

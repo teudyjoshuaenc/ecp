@@ -141,21 +141,40 @@ modo que toda la máquina de estados es probable sin conexión.
 
 ## Calendarios de propietarios
 
-Dos caminos, porque no todos los propietarios son técnicos:
+Tres caminos, en orden de preferencia:
 
 1. **Enlace iCal** — el propietario copia la URL de exportación desde su propio panel de
-   Airbnb/VRBO/Booking y se pega en *Calendarios*. A partir de ahí se sincroniza solo.
-   La guía que se le manda por WhatsApp está en `/ayuda/calendario`.
-2. **Pintar a mano** — para quien no puede conseguir ese enlace: el equipo mira el
-   calendario del propietario y arrastra sobre los días ocupados. Se guarda el mes
-   completo de una vez, así que volver a guardar lo mismo no cambia nada.
+   Airbnb/VRBO/Booking. Estable y sancionado; sobrevive rediseños. La guía que se le manda
+   por WhatsApp está en `/ayuda/calendario`.
+2. **Anuncio de Airbnb** — lee la disponibilidad pública del anuncio, para propietarios que
+   no pueden conseguir ese enlace. Ver advertencias abajo.
+3. **Pintar a mano** — el equipo mira el calendario del propietario y arrastra sobre los días
+   ocupados. Se guarda el mes completo de una vez, así que volver a guardar lo mismo no
+   cambia nada.
 
-Los dos conviven en la misma tabla y no se pisan: los días importados llevan
-`externalUid` y solo la sincronización los toca; los bloqueos manuales no lo llevan y
-sobreviven a cualquier resync.
+Los tres conviven en la misma tabla y no se pisan: los días importados llevan `externalUid`
+y solo la sincronización los toca; los bloqueos manuales no lo llevan y sobreviven a
+cualquier resync. En el panel se ven en colores distintos y los importados no son editables.
 
-No se hace scraping de páginas de anuncios. Lo único que se descarga es el feed iCal que
-el propietario publica, y esa descarga valida el host para no convertirse en un SSRF.
+### Sobre la fuente Airbnb
+
+Es una **alternativa**, no la opción por defecto, por razones estructurales:
+
+- El endpoint es una *persisted query* de GraphQL cuyo hash está atado a un build del
+  frontend de Airbnb. Rota sin aviso. Por eso vive en `AIRBNB_PDP_QUERY_HASH`: cuando se
+  rompe es un cambio de configuración, no un redeploy. El síntoma es
+  `"Airbnb rechazó la consulta persistida"`.
+- El acceso automatizado a ese endpoint queda fuera de los términos de uso de Airbnb. Es
+  decisión del operador; es la razón por la que iCal se prefiere siempre que se pueda.
+- `available: false` **no significa "reservado"**. Mezcla reserva real, bloqueo del
+  propietario, tiempo de preparación y ventana de antelación. Sirve para "¿está libre?",
+  no para saber por qué.
+- **No hay reintentos con otra identidad, ni rotación de proxies o user-agents.** Si la
+  solicitud es bloqueada o el formato cambia, la sincronización **falla y lo dice**, y el
+  equipo usa el calendario manual. Un calendario que deja de actualizarse en silencio es
+  idéntico a uno vacío, y así es como se duplica una reserva.
+
+Ninguna de las dos fuentes descarga fotos ni contenido del anuncio.
 
 ## Prospectos
 
@@ -165,7 +184,7 @@ trato, *Convertir* crea el Provider y el anuncio se arma con lo que envíe el pr
 
 ## Pendiente
 
-- Job programado que corra la sincronización iCal sola (hoy se dispara a mano o por `POST /admin/calendar-sync/run`)
+- Job programado que corra la sincronización sola (hoy se dispara a mano o por `POST /admin/calendar-sync/run`)
 - Boards de eventos (vendors) y cocina (chefs) — el modelo está, falta la UI
 - Plantillas de WhatsApp aprobadas para seguimiento fuera de la ventana de 24h
 - Subida de fotos desde el panel (hoy las fotos entran por seed o por el bot)
