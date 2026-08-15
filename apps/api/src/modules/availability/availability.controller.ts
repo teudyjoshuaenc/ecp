@@ -13,6 +13,14 @@ const searchSchema = z.object({
   guests: z.coerce.number().int().min(1).max(500).optional(),
   type: z.nativeEnum(BookingType).default(BookingType.OVERNIGHT),
   limit: z.coerce.number().int().min(1).max(20).default(5),
+  /**
+   * Public site only. The bot must never send this: everything it lists, it
+   * quotes, so an unavailable row there would become a promise we cannot keep.
+   */
+  includeUnavailable: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
 });
 
 const calendarSchema = z.object({

@@ -114,6 +114,16 @@ export class AdminPropertiesController {
     return this.properties.remove(user, id);
   }
 
+  /** Hard delete: a photo we should not be showing must actually stop being served. */
+  @Delete(':id/photos/:photoId')
+  removePhoto(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('photoId', ParseUUIDPipe) photoId: string,
+  ) {
+    return this.properties.removePhoto(user, id, photoId);
+  }
+
   /**
    * Calendar painter: save a whole window's manual blocks in one request.
    *

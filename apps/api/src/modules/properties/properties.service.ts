@@ -141,6 +141,19 @@ export class PropertiesService {
     return this.prisma.property.update({ where: { id }, data });
   }
 
+  /**
+   * Photos are hard-deleted, unlike properties. A soft-deleted photo would keep
+   * being served from storage, and "remove this photo" usually means the owner
+   * asked us to stop showing it.
+   */
+  async removePhoto(user: AuthUser, propertyId: string, photoId: string) {
+    await this.getForAdmin(user, propertyId); // scope check
+    await this.prisma.propertyPhoto.delete({
+      where: { id: photoId, propertyId },
+    });
+    return { id: photoId, deleted: true };
+  }
+
   /** Soft delete — history matters for reporting and disputes. */
   async remove(user: AuthUser, id: string) {
     await this.getForAdmin(user, id);

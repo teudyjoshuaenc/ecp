@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { adminApi, type AdminProperty } from '@/lib/api';
 import { PROPERTY_TYPE_LABEL, relativeTime } from '@/lib/format';
 import { CalendarPainter } from './calendar-painter';
+import { PropertyEditor } from './property-editor';
 import { SyncHealth } from './sync-health';
 
 /**
@@ -17,6 +18,7 @@ import { SyncHealth } from './sync-health';
 export function PropertyCalendarList({ token }: { token: string }) {
   const [properties, setProperties] = useState<AdminProperty[]>([]);
   const [selected, setSelected] = useState<AdminProperty | null>(null);
+  const [mode, setMode] = useState<'calendar' | 'edit'>('calendar');
   const [query, setQuery] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -42,6 +44,17 @@ export function PropertyCalendarList({ token }: { token: string }) {
     void load();
   }, [load]);
 
+  if (selected && mode === 'edit') {
+    return (
+      <PropertyEditor
+        token={token}
+        property={selected}
+        onSaved={load}
+        onClose={() => setMode('calendar')}
+      />
+    );
+  }
+
   if (selected) {
     return (
       <div className="space-y-4">
@@ -59,6 +72,19 @@ export function PropertyCalendarList({ token }: { token: string }) {
               {selected.city ? ` · ${selected.city}` : ''} · hasta {selected.capacity} personas
             </p>
           </div>
+
+          {selected.status === 'DRAFT' ? (
+            <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs text-amber-900">
+              Borrador
+            </span>
+          ) : null}
+
+          <button
+            onClick={() => setMode('edit')}
+            className="ml-auto rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm hover:bg-black/5"
+          >
+            Editar propiedad
+          </button>
         </div>
 
         <CalendarPainter token={token} property={selected} onChanged={load} />
@@ -137,7 +163,14 @@ export function PropertyCalendarList({ token }: { token: string }) {
                       {property.city ? ` · ${property.city}` : ''}
                     </p>
                   </div>
-                  <SourcePill property={property} />
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <SourcePill property={property} />
+                    {property.status === 'DRAFT' ? (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-900">
+                        Borrador
+                      </span>
+                    ) : null}
+                  </div>
                 </div>
 
                 <p className="mt-3 text-xs text-[var(--muted)]">

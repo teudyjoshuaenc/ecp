@@ -18,6 +18,12 @@ export interface AvailabilityQuery {
   type?: BookingType;
   propertyType?: string;
   limit?: number;
+  /**
+   * Return properties that are taken for these dates too, flagged rather than
+   * filtered out. The public site wants them so a search never comes back
+   * empty; the bot must NOT pass this, because anything it lists it quotes.
+   */
+  includeUnavailable?: boolean;
 }
 
 export interface AvailableProperty {
@@ -33,6 +39,12 @@ export interface AvailableProperty {
   /** Sum of nightly prices honouring per-date overrides. */
   quotedTotal: string;
   nights: number;
+  /** False only ever appears when includeUnavailable was requested. */
+  available: boolean;
+  /** Why it is taken, for a useful message instead of a blank result. */
+  unavailableReason: 'BOOKED' | 'BLOCKED' | 'CAPACITY' | null;
+  /** Next stretch that fits the same number of nights, if we found one. */
+  nextAvailableFrom: string | null;
 }
 
 @Injectable()
@@ -56,7 +68,14 @@ export class AvailabilityService {
    * filter and price computation all happen in the database.
    */
   async search(query: AvailabilityQuery): Promise<AvailableProperty[]> {
-    const { checkIn, checkOut, guests, type = BookingType.OVERNIGHT, limit = 5 } = query;
+    const {
+      checkIn,
+      checkOut,
+      guests,
+      type = BookingType.OVERNIGHT,
+      limit = 5,
+      includeUnavailable = false,
+    } = query;
     this.assertRange(checkIn, checkOut);
 
     const nights = nightsBetween(checkIn, checkOut);
@@ -81,15 +100,15 @@ export class AvailabilityService {
         currency: string;
         coverPhotoUrl: string | null;
         quotedTotal: Prisma.Decimal;
+        hasBooking: boolean;
+        hasBlock: boolean;
+        tooSmall: boolean;
       }>
     >`
       WITH candidate AS (
-        SELECT p.*
-        FROM "properties" p
-        WHERE p."deletedAt" IS NULL
-          AND p."status" = ${PropertyStatus.ACTIVE}::"PropertyStatus"
-          AND (${guests ?? null}::int IS NULL OR p."capacity" >= ${guests ?? null}::int)
-          AND NOT EXISTS (
+        SELECT
+          p.*,
+          EXISTS (
             SELECT 1 FROM "bookings" b
             WHERE b."propertyId" = p."id"
               AND b."deletedAt" IS NULL
@@ -97,14 +116,18 @@ export class AvailabilityService {
               AND b."type" = ${type}::"BookingType"
               AND daterange(b."checkIn", b."checkOut", '[)')
                   && daterange(${inDate}::date, ${outDate}::date, '[)')
-          )
-          AND NOT EXISTS (
+          ) AS "hasBooking",
+          EXISTS (
             SELECT 1 FROM "calendar_days" c
             WHERE c."propertyId" = p."id"
               AND c."status" <> 'AVAILABLE'::"CalendarStatus"
               AND c."date" >= ${inDate}::date
               AND c."date" <  ${outDate}::date
-          )
+          ) AS "hasBlock",
+          (${guests ?? null}::int IS NOT NULL AND p."capacity" < ${guests ?? null}::int) AS "tooSmall"
+        FROM "properties" p
+        WHERE p."deletedAt" IS NULL
+          AND p."status" = ${PropertyStatus.ACTIVE}::"PropertyStatus"
       )
       SELECT
         c."id"::text,
@@ -139,25 +162,111 @@ export class AvailabilityService {
             ) AS base
           ),
           c."basePrice" * ${priceUnits}
-        ) AS "quotedTotal"
+        ) AS "quotedTotal",
+        c."hasBooking",
+        c."hasBlock",
+        c."tooSmall"
       FROM candidate c
-      ORDER BY c."basePrice" ASC
+      WHERE ${includeUnavailable}::boolean
+         OR (NOT c."hasBooking" AND NOT c."hasBlock" AND NOT c."tooSmall")
+      -- Available first, then cheapest: an unavailable match is a suggestion,
+      -- never something that outranks a real one.
+      ORDER BY (c."hasBooking" OR c."hasBlock" OR c."tooSmall") ASC, c."basePrice" ASC
       LIMIT ${limit}
     `;
 
-    return rows.map((r) => ({
-      id: r.id,
-      slug: r.slug,
-      name: r.name,
-      type: r.type,
-      capacity: r.capacity,
-      basePrice: r.basePrice.toFixed(2),
-      dayPassPrice: r.dayPassPrice?.toFixed(2) ?? null,
-      currency: r.currency,
-      coverPhotoUrl: r.coverPhotoUrl,
-      quotedTotal: r.quotedTotal.toFixed(2),
-      nights,
-    }));
+    const results = rows.map((r) => {
+      const available = !r.hasBooking && !r.hasBlock && !r.tooSmall;
+      return {
+        id: r.id,
+        slug: r.slug,
+        name: r.name,
+        type: r.type,
+        capacity: r.capacity,
+        basePrice: r.basePrice.toFixed(2),
+        dayPassPrice: r.dayPassPrice?.toFixed(2) ?? null,
+        currency: r.currency,
+        coverPhotoUrl: r.coverPhotoUrl,
+        quotedTotal: r.quotedTotal.toFixed(2),
+        nights,
+        available,
+        unavailableReason: available
+          ? null
+          : r.tooSmall
+            ? ('CAPACITY' as const)
+            : r.hasBooking
+              ? ('BOOKED' as const)
+              : ('BLOCKED' as const),
+        nextAvailableFrom: null as string | null,
+      };
+    });
+
+    // Telling someone "taken" is half an answer; telling them when it frees up
+    // is the other half. Only worth the extra query for the ones we will show.
+    if (includeUnavailable) {
+      await Promise.all(
+        results
+          .filter((r) => !r.available && r.unavailableReason !== 'CAPACITY')
+          .map(async (r) => {
+            r.nextAvailableFrom = await this.nextOpening(r.id, checkOut, nights, type);
+          }),
+      );
+    }
+
+    return results;
+  }
+
+  /**
+   * First date on or after `from` where this property has `nights` free nights
+   * in a row. Used to turn "no disponible" into "libre desde el 3 de octubre".
+   *
+   * Scans a bounded window in one query rather than probing date by date, and
+   * gives up rather than paging forever — a suggestion is a nicety, so it must
+   * never cost more than the answer it decorates.
+   */
+  private async nextOpening(
+    propertyId: string,
+    from: Date,
+    nights: number,
+    type: BookingType,
+    horizonDays = 120,
+  ): Promise<string | null> {
+    const start = formatISODate(from);
+    const end = formatISODate(addDays(from, horizonDays));
+
+    const rows = await this.prisma.$queryRaw<Array<{ day: Date; free: boolean }>>`
+      SELECT g.day::date AS day,
+        NOT (
+          EXISTS (
+            SELECT 1 FROM "bookings" b
+            WHERE b."propertyId" = ${propertyId}::uuid
+              AND b."deletedAt" IS NULL
+              AND b."status" = ANY (ARRAY['CONFIRMED','PAID_OFFLINE']::"BookingStatus"[])
+              AND b."type" = ${type}::"BookingType"
+              AND g.day::date >= b."checkIn" AND g.day::date < b."checkOut"
+          )
+          OR EXISTS (
+            SELECT 1 FROM "calendar_days" c
+            WHERE c."propertyId" = ${propertyId}::uuid
+              AND c."status" <> 'AVAILABLE'::"CalendarStatus"
+              AND c."date" = g.day::date
+          )
+        ) AS free
+      FROM generate_series(${start}::date, ${end}::date, INTERVAL '1 day') AS g(day)
+      ORDER BY g.day
+    `;
+
+    let run = 0;
+    for (const row of rows) {
+      run = row.free ? run + 1 : 0;
+      if (run >= nights) {
+        // The run ends here, so it started `nights` days earlier.
+        const startIndex = rows.indexOf(row) - nights + 1;
+        return formatISODate(rows[startIndex].day);
+      }
+    }
+
+    return null;
   }
 
   /** Single-property check used before converting a lead into a booking. */

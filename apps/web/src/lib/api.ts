@@ -98,6 +98,9 @@ export interface AvailableProperty {
   coverPhotoUrl: string | null;
   quotedTotal: string;
   nights: number;
+  available: boolean;
+  unavailableReason: 'BOOKED' | 'BLOCKED' | 'CAPACITY' | null;
+  nextAvailableFrom: string | null;
 }
 
 export interface CalendarDay {
@@ -253,8 +256,18 @@ export const publicApi = {
 
   property: (slug: string) => apiFetch<Property>(`/properties/${slug}`, { revalidate: 300 }),
 
-  availability: (params: { checkIn: string; checkOut: string; guests?: number }) =>
-    apiFetch<AvailableProperty[]>(`/availability/search${qs(params)}`),
+  availability: (params: {
+    checkIn: string;
+    checkOut: string;
+    guests?: number;
+    includeUnavailable?: boolean;
+  }) =>
+    apiFetch<AvailableProperty[]>(
+      `/availability/search${qs({
+        ...params,
+        includeUnavailable: params.includeUnavailable ? 'true' : undefined,
+      })}`,
+    ),
 
   calendar: (propertyId: string, from: string, to: string) =>
     apiFetch<CalendarDay[]>(`/availability/properties/${propertyId}/calendar${qs({ from, to })}`, {
@@ -319,6 +332,39 @@ export const adminApi = {
 
   properties: (token: string, params: Record<string, string | number | undefined> = {}) =>
     apiFetch<Paginated<AdminProperty>>(`/admin/properties${qs(params)}`, { token }),
+
+  updateProperty: (token: string, id: string, body: Record<string, unknown>) =>
+    apiFetch<AdminProperty>(`/admin/properties/${id}`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  deletePropertyPhoto: (token: string, propertyId: string, photoId: string) =>
+    apiFetch<{ deleted: boolean }>(`/admin/properties/${propertyId}/photos/${photoId}`, {
+      token,
+      method: 'DELETE',
+    }),
+
+  refreshAirbnbPhotos: (token: string, propertyId: string) =>
+    apiFetch<{ imported: number; failed: number }>(
+      `/admin/properties/${propertyId}/airbnb/photos`,
+      { token, method: 'POST' },
+    ),
+
+  importFromAirbnb: (token: string, body: Record<string, unknown>) =>
+    apiFetch<{
+      propertyId: string;
+      slug: string;
+      name: string;
+      photosImported: number;
+      nightsBlocked: number;
+      warnings: string[];
+    }>('/admin/properties/import-from-airbnb', {
+      token,
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   calendar: (token: string, propertyId: string, from: string, to: string) =>
     apiFetch<CalendarDay[]>(`/availability/properties/${propertyId}/calendar${qs({ from, to })}`, {

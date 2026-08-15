@@ -245,6 +245,98 @@ describe('Calendar sync (e2e)', () => {
     });
   });
 
+  describe('showing unavailable properties', () => {
+    /**
+     * The public site wants a search to surface taken properties so it never
+     * comes back empty. The bot must never see them, because everything it
+     * lists it quotes — so the default has to stay "available only".
+     */
+    it('hides taken properties unless explicitly asked for them', async () => {
+      mockFeed(feedWith([[day(0), day(3)]]));
+      await ical.syncProperty(propertyId);
+
+      const strict = await availability.search({
+        checkIn: parseISODate(day(0)),
+        checkOut: parseISODate(day(2)),
+        guests: 2,
+        limit: 50,
+      });
+      expect(strict.map((r) => r.id)).not.toContain(propertyId);
+      expect(strict.every((r) => r.available)).toBe(true);
+    });
+
+    it('includes them, flagged, when the site asks', async () => {
+      mockFeed(feedWith([[day(0), day(3)]]));
+      await ical.syncProperty(propertyId);
+
+      const relaxed = await availability.search({
+        checkIn: parseISODate(day(0)),
+        checkOut: parseISODate(day(2)),
+        guests: 2,
+        limit: 50,
+        includeUnavailable: true,
+      });
+
+      const row = relaxed.find((r) => r.id === propertyId);
+      expect(row).toBeDefined();
+      expect(row!.available).toBe(false);
+      expect(row!.unavailableReason).toBe('BLOCKED');
+    });
+
+    it('says when a taken property frees up again', async () => {
+      mockFeed(feedWith([[day(0), day(3)]]));
+      await ical.syncProperty(propertyId);
+
+      const relaxed = await availability.search({
+        checkIn: parseISODate(day(0)),
+        checkOut: parseISODate(day(2)),
+        guests: 2,
+        limit: 50,
+        includeUnavailable: true,
+      });
+
+      const row = relaxed.find((r) => r.id === propertyId)!;
+      // The stay runs through day(2), so the first free 2-night run starts after.
+      expect(row.nextAvailableFrom).toBe(day(3));
+    });
+
+    it('flags a property that is free but too small, without hiding it', async () => {
+      mockFeed(feedWith([]));
+      await ical.syncProperty(propertyId);
+
+      const relaxed = await availability.search({
+        checkIn: parseISODate(day(0)),
+        checkOut: parseISODate(day(2)),
+        guests: 500,
+        limit: 50,
+        includeUnavailable: true,
+      });
+
+      const row = relaxed.find((r) => r.id === propertyId)!;
+      expect(row.available).toBe(false);
+      expect(row.unavailableReason).toBe('CAPACITY');
+    });
+
+    it('ranks available results above unavailable ones', async () => {
+      mockFeed(feedWith([[day(0), day(3)]]));
+      await ical.syncProperty(propertyId);
+
+      const relaxed = await availability.search({
+        checkIn: parseISODate(day(0)),
+        checkOut: parseISODate(day(2)),
+        guests: 1,
+        limit: 50,
+        includeUnavailable: true,
+      });
+
+      const firstUnavailable = relaxed.findIndex((r) => !r.available);
+      const lastAvailable = relaxed.map((r) => r.available).lastIndexOf(true);
+      if (firstUnavailable !== -1 && lastAvailable !== -1) {
+        expect(lastAvailable).toBeLessThan(firstUnavailable);
+      }
+    });
+  });
+
   describe('availability honours imported blocks', () => {
     it('hides a property whose external calendar covers the dates', async () => {
       mockFeed(feedWith([[day(0), day(3)]]));
