@@ -9,7 +9,10 @@ generator client {
 
 datasource db {
   provider   = "postgresql"
+  // Pooled (transaction mode) for the app; the session-mode pooler for DDL,
+  // which pgbouncer's transaction mode cannot run.
   url        = env("DATABASE_URL")
+  directUrl  = env("DIRECT_URL")
   extensions = [btree_gist, pg_trgm]
 }
 
