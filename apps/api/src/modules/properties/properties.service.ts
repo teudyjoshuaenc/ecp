@@ -138,7 +138,13 @@ export class PropertiesService {
       delete data.providerId;
       delete data.ownerType;
     }
-    return this.prisma.property.update({ where: { id }, data });
+    return this.prisma.property.update({
+      where: { id },
+      // Recording the note is what dates the agreement. Without this, a
+      // property not created through the Airbnb import can never satisfy the
+      // content-import gate, no matter what the owner actually agreed to.
+      data: { ...data, ...(data.ownerAgreementNote ? { ownerAgreementAt: new Date() } : {}) },
+    });
   }
 
   /**

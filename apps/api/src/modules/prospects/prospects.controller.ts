@@ -11,6 +11,7 @@ import {
 import { ApiTags } from '@nestjs/swagger';
 import { ProspectStatus, ProviderStatus, UserRole } from '@prisma/client';
 import { z } from 'zod';
+import { patchSchema } from '../../common/dto/patch-schema';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { paginate, paginationSchema, skipTake } from '../../common/dto/pagination';
@@ -38,7 +39,7 @@ const createSchema = z.object({
   notes: z.string().max(4000).optional(),
 });
 
-const updateSchema = createSchema.partial().extend({
+const updateSchema = patchSchema(createSchema).extend({
   status: z.nativeEnum(ProspectStatus).optional(),
   assignedUserId: z.string().uuid().nullable().optional(),
   lastContactedAt: z.coerce.date().nullable().optional(),

@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import {
+  BookingStatus,
   BookingType,
   ConversationState,
   LeadSource,
@@ -14,7 +15,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AvailabilityService } from '../availability/availability.service';
 import { BookingsService } from '../bookings/bookings.service';
 import { LeadsService } from '../leads/leads.service';
-import { WhatsappApiService } from './whatsapp-api.service';
+import { WHATSAPP_TRANSPORT, type WhatsappTransport } from './whatsapp-transport';
 import {
   parseBookingCode,
   parseDateRange,
@@ -22,7 +23,8 @@ import {
   parseMenuOption,
   parseRefCode,
 } from './text-parse';
-import { formatISODate } from '../../common/date';
+import { formatISODate, parseISODate } from '../../common/date';
+import { ApiError, ErrorCode } from '../../common/errors';
 
 export interface InboundMessage {
   waMessageId: string;
@@ -59,6 +61,14 @@ interface ConversationContext {
 /** A conversation idle this long is dead; next message starts at the menu. */
 const SESSION_TTL_HOURS = 6;
 
+/** Spanish labels for the catalog listing; the enum names are not customer-facing. */
+const PROPERTY_TYPE_LABEL: Record<string, string> = {
+  VILLA: 'Villa',
+  FINCA: 'Finca',
+  CASA: 'Casa',
+  SALON_EVENTOS: 'Salón de eventos',
+};
+
 const MENU = `¿En qué te podemos ayudar?
 
 1️⃣ Rentar una villa
@@ -67,6 +77,7 @@ const MENU = `¿En qué te podemos ayudar?
 4️⃣ Cotizar un buffet
 5️⃣ Tengo una reservación y tengo una duda
 6️⃣ Tengo una villa/finca y quiero promocionarme
+7️⃣ Ver todas nuestras propiedades
 
 Responde con el número de la opción.`;
 
@@ -76,7 +87,7 @@ export class ConversationService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly wa: WhatsappApiService,
+    @Inject(WHATSAPP_TRANSPORT) private readonly wa: WhatsappTransport,
     private readonly availability: AvailabilityService,
     private readonly leads: LeadsService,
     private readonly bookings: BookingsService,
@@ -115,6 +126,8 @@ export class ConversationService {
         return this.handleRentalGuests(conversation, ctx, text);
       case ConversationState.RENTAL_PICK_PROPERTY:
         return this.handlePropertyPick(conversation, ctx, text);
+      case ConversationState.CATALOG_BROWSE:
+        return this.handleCatalogPick(conversation, ctx, text);
       case ConversationState.SOCIAL_IDENTIFY:
         return this.handleSocialIdentify(conversation, ctx, text);
       case ConversationState.EVENT_DETAILS:
@@ -172,6 +185,60 @@ export class ConversationService {
     });
   }
 
+  /**
+   * A message typed by staff, not by the bot.
+   *
+   * Enforces Meta's 24-hour rule at the only place it can be enforced honestly:
+   * outside the window a free-form send is not allowed, and pretending
+   * otherwise would mean the message silently never arrives. The caller gets
+   * `WHATSAPP_WINDOW_CLOSED` and can decide what to do about it.
+   *
+   * State is left alone. The thread already belongs to a human — moving the
+   * bot's state machine because someone answered would be the bot talking over
+   * the staff.
+   */
+  async sendStaffReply(conversationId: string, text: string) {
+    const conversation = await this.prisma.whatsappConversation.findUnique({
+      where: { id: conversationId },
+    });
+    if (!conversation) throw ApiError.notFound('Conversation', conversationId);
+
+    if (!this.windowOpen(conversation)) {
+      throw new ApiError(
+        ErrorCode.WHATSAPP_WINDOW_CLOSED,
+        'Pasaron más de 24 horas desde el último mensaje del huésped. Solo se puede escribir con una plantilla aprobada.',
+        409,
+      );
+    }
+
+    const sent = await this.wa.sendText(conversation.phone, text);
+
+    const [message] = await this.prisma.$transaction([
+      this.prisma.whatsappMessage.create({
+        data: {
+          conversationId: conversation.id,
+          waMessageId: sent.messageId ?? `staff-${randomUUID()}`,
+          direction: MessageDirection.OUTBOUND,
+          type: 'text',
+          body: text,
+          status: 'SENT',
+        },
+      }),
+      this.prisma.whatsappConversation.update({
+        where: { id: conversation.id },
+        // Staff answering *is* the handoff being honoured; keep the bot quiet.
+        data: { lastOutboundAt: new Date(), assignedToHuman: true },
+      }),
+    ]);
+
+    return message;
+  }
+
+  /** Meta's free-form window: 24h from the guest's last inbound message. */
+  windowOpen(conversation: { expiresAt: Date | null }): boolean {
+    return Boolean(conversation.expiresAt && conversation.expiresAt.getTime() > Date.now());
+  }
+
   private recordInbound(conversationId: string, msg: InboundMessage) {
     return this.prisma.whatsappMessage.create({
       data: {
@@ -215,6 +282,27 @@ export class ConversationService {
         },
       }),
     ]);
+  }
+
+  /**
+   * Photos are part of what the guest saw, so they belong in the thread like
+   * any other outbound message — otherwise the message log reads as if the bot
+   * jumped straight from "¿cuál te interesa?" to the price.
+   */
+  private async sendPhoto(conversation: WhatsappConversation, url: string, caption: string) {
+    const sent = await this.wa.sendImage(conversation.phone, url, caption);
+
+    await this.prisma.whatsappMessage.create({
+      data: {
+        conversationId: conversation.id,
+        waMessageId: sent.messageId ?? `local-${randomUUID()}`,
+        direction: MessageDirection.OUTBOUND,
+        type: 'image',
+        body: caption,
+        payload: { url },
+        status: 'SENT',
+      },
+    });
   }
 
   private showMenu(conversation: WhatsappConversation, ctx: ConversationContext) {
@@ -337,6 +425,8 @@ export class ConversationService {
           ConversationState.RESERVATION_LOOKUP,
           next,
         );
+      case 7:
+        return this.showCatalog(conversation, next);
       case 6:
         return this.reply(
           conversation,
@@ -422,6 +512,29 @@ export class ConversationService {
       );
     }
 
+    // Someone who came from the catalog already said which one they want.
+    // Re-listing everything here would read as if we ignored them.
+    let intro = `¡Tenemos ${matches.length} opción(es) disponible(s)! 🎉`;
+
+    if (ctx.selectedPropertyId) {
+      const chosen = matches.find((m) => m.id === ctx.selectedPropertyId);
+
+      if (chosen) {
+        return this.reply(
+          conversation,
+          `¡*${chosen.name}* está libre del ${ctx.checkIn} al ${ctx.checkOut}! 🎉\n\n*1.* ${chosen.name}\n   Hasta ${chosen.capacity} personas — ${chosen.currency} ${chosen.quotedTotal} por ${chosen.nights} noche(s)\n\nResponde *1* para que un asesor te la reserve.`,
+          ConversationState.RENTAL_PICK_PROPERTY,
+          { ...ctx, guests, offered: [{ id: chosen.id, name: chosen.name }] },
+        );
+      }
+
+      // It is either taken or too small for the group. Say so — a silent switch
+      // to other properties is how a guest ends up booking the wrong place.
+      const name =
+        (ctx.offered ?? []).find((o) => o.id === ctx.selectedPropertyId)?.name ?? 'Esa propiedad';
+      intro = `😕 *${name}* no está disponible para ${guests} personas en esas fechas, pero sí tenemos:`;
+    }
+
     const list = matches
       .map(
         (p, i) =>
@@ -431,12 +544,15 @@ export class ConversationService {
 
     return this.reply(
       conversation,
-      `¡Tenemos ${matches.length} opción(es) disponible(s)! 🎉\n\n${list}\n\nResponde con el número para más información.`,
+      `${intro}\n\n${list}\n\nResponde con el número para más información.`,
       ConversationState.RENTAL_PICK_PROPERTY,
       {
         ...ctx,
         guests,
+        // The shortlist replaces whatever the catalog offered, so the numbers
+        // the guest sees are the numbers the next handler reads.
         offered: matches.map((m) => ({ id: m.id, name: m.name })),
+        selectedPropertyId: undefined,
       },
     );
   }
@@ -467,7 +583,7 @@ export class ConversationService {
     if (!property) return this.showMenu(conversation, ctx);
 
     for (const photo of property.photos) {
-      await this.wa.sendImage(conversation.phone, photo.url, property.name);
+      await this.sendPhoto(conversation, photo.url, property.name);
     }
 
     const amenities = property.amenities.length
@@ -765,6 +881,14 @@ export class ConversationService {
       source?: LeadSource;
     },
   ) {
+    const propertyId = params.propertyId ?? params.context.selectedPropertyId;
+    const booking = await this.pendingBookingFor(
+      conversation,
+      propertyId,
+      params.context,
+      params.topic,
+    );
+
     const lead = await this.leads.create({
       source: params.source ?? LeadSource.WHATSAPP,
       topic: params.topic,
@@ -772,8 +896,12 @@ export class ConversationService {
       contactName: conversation.displayName ?? undefined,
       message: params.message,
       context: params.context as Prisma.InputJsonValue,
-      propertyId: params.propertyId ?? params.context.selectedPropertyId,
+      propertyId,
       conversationId: conversation.id,
+      // Only a booking this lead brought into existence. `Lead.bookingId` is
+      // unique, so pointing a second lead at a stay already on the board would
+      // fail the constraint and take the whole handoff down with it.
+      bookingId: booking?.created ? booking.id : undefined,
     });
 
     await this.prisma.whatsappConversation.update({
@@ -796,6 +924,198 @@ export class ConversationService {
     return lead;
   }
 
+
+  /**
+   * The whole catalog, availability deliberately not considered.
+   *
+   * Someone who asks "what do you have?" has not picked dates yet, and
+   * answering with an availability-filtered list would hide most of the
+   * business from them — worse, it would hide it silently. Dates get asked
+   * once they say which one they like.
+   */
+  private async showCatalog(conversation: WhatsappConversation, ctx: ConversationContext) {
+    const catalog = await this.prisma.property.findMany({
+      where: { deletedAt: null, status: 'ACTIVE' },
+      select: {
+        id: true,
+        name: true,
+        city: true,
+        capacity: true,
+        basePrice: true,
+        currency: true,
+        type: true,
+        photos: { orderBy: { position: 'asc' }, take: 1 },
+      },
+      orderBy: { basePrice: 'asc' },
+      // A catalogue is a photo per property, so the cap is about how much
+      // scrolling a guest will tolerate, not about a list limit.
+      take: 8,
+    });
+
+    if (!catalog.length) {
+      return this.reply(
+        conversation,
+        'Todavía no tenemos propiedades publicadas. 🙈 Un asesor te escribirá con opciones.',
+        ConversationState.MENU,
+        ctx,
+      );
+    }
+
+    await this.reply(
+      conversation,
+      `*Nuestro catálogo* — ${catalog.length} espacio${catalog.length === 1 ? '' : 's'} 🏝️`,
+      ConversationState.CATALOG_BROWSE,
+      { ...ctx, offered: catalog.map((p) => ({ id: p.id, name: p.name })) },
+    );
+
+    // One photo per property, captioned with its number. A caption is the only
+    // thing a guest reads on an image, so the number they must reply with has to
+    // live there — a separate list underneath gets scrolled past.
+    for (const [index, property] of catalog.entries()) {
+      const caption = [
+        `*${index + 1}.* ${property.name}${property.city ? ` — ${property.city}` : ''}`,
+        `${PROPERTY_TYPE_LABEL[property.type] ?? property.type} · hasta ${property.capacity} personas`,
+        `desde ${property.currency} ${property.basePrice.toFixed(0)} por noche`,
+      ].join('\n');
+
+      const cover = property.photos[0];
+
+      if (cover) {
+        await this.sendPhoto(conversation, cover.url, caption);
+      } else {
+        // A property with no photo still belongs in the catalogue; skipping it
+        // would shift every number after it.
+        await this.reply(conversation, caption, ConversationState.CATALOG_BROWSE, {
+          ...ctx,
+          offered: catalog.map((p) => ({ id: p.id, name: p.name })),
+        });
+      }
+    }
+
+    return this.reply(
+      conversation,
+      'Responde con el *número* de la que te interese y te mando más fotos y detalles. 😊',
+      ConversationState.CATALOG_BROWSE,
+      { ...ctx, offered: catalog.map((p) => ({ id: p.id, name: p.name })) },
+    );
+  }
+
+  /**
+   * Shows one catalog entry and then asks for dates.
+   *
+   * No lead is created here on purpose: browsing is not an enquiry, and a lead
+   * per curious tap would bury the ones that mean something. The handoff still
+   * happens at the end of the rental flow, once there are dates to act on.
+   */
+  private async handleCatalogPick(
+    conversation: WhatsappConversation,
+    ctx: ConversationContext,
+    text: string,
+  ) {
+    const offered = ctx.offered ?? [];
+    const index = Number(text.trim().replace(/[.)]/g, ''));
+
+    if (!Number.isInteger(index) || index < 1 || index > offered.length) {
+      // Someone who replies with a question instead of a number is answering
+      // the menu, not this list.
+      const option = parseMenuOption(text);
+      if (option) return this.handleMenuChoice(conversation, ctx, text);
+
+      return this.reply(
+        conversation,
+        `Responde con un número del 1 al ${offered.length} para ver esa propiedad. 🙂`,
+        ConversationState.CATALOG_BROWSE,
+        ctx,
+      );
+    }
+
+    const property = await this.prisma.property.findFirst({
+      where: { id: offered[index - 1].id, deletedAt: null, status: 'ACTIVE' },
+      include: { photos: { orderBy: { position: 'asc' }, take: 3 } },
+    });
+
+    if (!property) return this.showCatalog(conversation, ctx);
+
+    for (const photo of property.photos) {
+      await this.sendPhoto(conversation, photo.url, property.name);
+    }
+
+    const amenities = property.amenities.length
+      ? `\n\n*Incluye:* ${property.amenities.join(', ')}`
+      : '';
+
+    return this.reply(
+      conversation,
+      `*${property.name}*${property.city ? ` — ${property.city}` : ''}\n${property.description ?? ''}\n\n👥 Hasta ${property.capacity} personas\n💰 Desde ${property.currency} ${property.basePrice.toFixed(0)} por noche${amenities}\n\n¿Para qué fechas la quieres? (ej: 20/08 al 22/08)`,
+      ConversationState.RENTAL_DATES,
+      { ...ctx, selectedPropertyId: property.id },
+    );
+  }
+
+  /**
+   * Turns a finished conversation into a booking in `LEAD` status, so the staff
+   * member verifying it sees a row on the week grid — property, dates, guests,
+   * quoted total — instead of parsing a sentence out of the lead's message.
+   *
+   * A `LEAD` booking deliberately holds no inventory: `bookings_no_overlap` and
+   * every availability query cover only CONFIRMED/PAID_OFFLINE. An intention
+   * must never make the next guest hear "no disponible".
+   *
+   * Nothing is created unless the bot actually collected a property and a date
+   * range — a booking with neither says nothing the lead does not already say.
+   * Failures are swallowed on purpose: the guest has already been told a human
+   * is coming, and a bookkeeping row is not worth breaking that promise over.
+   */
+  private async pendingBookingFor(
+    conversation: WhatsappConversation,
+    propertyId: string | undefined,
+    ctx: ConversationContext,
+    topic: LeadTopic,
+  ) {
+    if (!propertyId || !ctx.checkIn || !ctx.checkOut || !ctx.guests) return null;
+
+    const checkIn = parseISODate(ctx.checkIn);
+    const checkOut = parseISODate(ctx.checkOut);
+
+    // Asking twice about the same stay is one intention, not two.
+    const existing = await this.prisma.booking.findFirst({
+      where: {
+        propertyId,
+        guestPhone: conversation.phone,
+        status: BookingStatus.LEAD,
+        checkIn,
+        checkOut,
+        deletedAt: null,
+        cancelledAt: null,
+      },
+      select: { id: true },
+    });
+    if (existing) return { id: existing.id, created: false };
+
+    try {
+      const booking = await this.bookings.create({
+        propertyId,
+        guestName: conversation.displayName ?? 'Huésped de WhatsApp',
+        guestPhone: conversation.phone,
+        guestCount: ctx.guests,
+        type: bookingTypeFor(topic),
+        status: BookingStatus.LEAD,
+        source: LeadSource.WHATSAPP,
+        checkIn,
+        checkOut,
+        notes: 'Creada por el bot de WhatsApp. Pendiente de confirmar con el huésped.',
+      });
+
+      this.logger.log(`Pending booking ${booking.code} created for ${conversation.phone}`);
+      return { id: booking.id, created: true };
+    } catch (error) {
+      this.logger.error(
+        `Could not create pending booking for ${conversation.phone}: ${(error as Error).message}`,
+      );
+      return null;
+    }
+  }
+
   private humanStatus(status: string): string {
     const map: Record<string, string> = {
       LEAD: 'Pendiente de confirmar',
@@ -806,4 +1126,16 @@ export class ConversationService {
     };
     return map[status] ?? status;
   }
+}
+
+/**
+ * A lead's topic already says what kind of booking this would become, and the
+ * anti-overlap constraint keys on `type` — so a villa stay and an event on the
+ * same property are separate inventories, and mislabelling one would let a real
+ * conflict slip through later.
+ */
+function bookingTypeFor(topic: LeadTopic): BookingType {
+  if (topic === LeadTopic.EVENT) return BookingType.EVENT;
+  if (topic === LeadTopic.BUFFET) return BookingType.BUFFET;
+  return BookingType.OVERNIGHT;
 }

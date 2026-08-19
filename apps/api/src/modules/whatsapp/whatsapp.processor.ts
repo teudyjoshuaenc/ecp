@@ -1,14 +1,15 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Inject, Logger } from '@nestjs/common';
 import type { Job } from 'bullmq';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ConversationService, type InboundMessage } from './conversation.service';
-import { WhatsappApiService } from './whatsapp-api.service';
+import { WHATSAPP_TRANSPORT, type WhatsappTransport } from './whatsapp-transport';
 import { MediaStorageService } from './media-storage.service';
 import {
   WHATSAPP_QUEUE,
   type MediaDownloadJob,
   type MetaInboundMessage,
+  type MetaWebhookPayload,
   type WebhookJob,
 } from './whatsapp.queue';
 
@@ -20,7 +21,7 @@ export class WhatsappProcessor extends WorkerHost {
   constructor(
     private readonly prisma: PrismaService,
     private readonly conversations: ConversationService,
-    private readonly wa: WhatsappApiService,
+    @Inject(WHATSAPP_TRANSPORT) private readonly wa: WhatsappTransport,
     private readonly media: MediaStorageService,
   ) {
     super();
@@ -30,10 +31,14 @@ export class WhatsappProcessor extends WorkerHost {
     if (job.name === 'media') {
       return this.processMedia(job.data as MediaDownloadJob);
     }
-    return this.processWebhook(job.data as WebhookJob);
+    return this.ingest((job.data as WebhookJob).payload);
   }
 
-  private async processWebhook({ payload }: WebhookJob) {
+  /**
+   * Public so the simulator can drive the exact same path a Meta delivery takes.
+   * Anything that only the queue reaches would be untested by the simulator.
+   */
+  async ingest(payload: MetaWebhookPayload) {
     for (const entry of payload.entry ?? []) {
       for (const change of entry.changes ?? []) {
         const value = change.value;

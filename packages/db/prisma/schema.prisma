@@ -103,6 +103,8 @@ enum ConversationState {
   RENTAL_DATES
   RENTAL_GUESTS
   RENTAL_PICK_PROPERTY
+  /// Browsing the whole catalog, availability not considered yet.
+  CATALOG_BROWSE
   SOCIAL_IDENTIFY
   EVENT_DETAILS
   EVENT_PICK_PACKAGE

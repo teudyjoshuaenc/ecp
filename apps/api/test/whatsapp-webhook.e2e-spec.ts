@@ -4,8 +4,9 @@ import * as crypto from 'node:crypto';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
-import { WhatsappApiService } from '../src/modules/whatsapp/whatsapp-api.service';
+import { WHATSAPP_TRANSPORT } from '../src/modules/whatsapp/whatsapp-transport';
 import { WhatsappProcessor } from '../src/modules/whatsapp/whatsapp.processor';
+import { AvailabilityService } from '../src/modules/availability/availability.service';
 import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter';
 
 /**
@@ -25,6 +26,8 @@ const APP_SECRET = 'test-app-secret';
 const RUN = crypto.randomUUID().slice(0, 8);
 const PHONE = `1809555${RUN.slice(0, 4).replace(/\D/g, '0').padEnd(4, '0')}`;
 const HTTP_PHONE = `1809666${RUN.slice(0, 4).replace(/\D/g, '0').padEnd(4, '0')}`;
+/** The rental flow hands off too, so it needs a thread of its own. */
+const RENTAL_PHONE = `1809777${RUN.slice(0, 4).replace(/\D/g, '0').padEnd(4, '0')}`;
 const id = (name: string) => `wamid.${RUN}.${name}`;
 
 function metaPayload(messageId: string, body: string, from = PHONE) {
@@ -70,11 +73,12 @@ describe('WhatsApp webhook (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let processor: WhatsappProcessor;
+  let availability: AvailabilityService;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       // Never call Meta from a test; assert on what we would have sent.
-      .overrideProvider(WhatsappApiService)
+      .overrideProvider(WHATSAPP_TRANSPORT)
       .useValue({
         // Meta returns a distinct id per send, and so must the mock — the
         // outbound message log is keyed on it.
@@ -96,11 +100,17 @@ describe('WhatsApp webhook (e2e)', () => {
 
     prisma = app.get(PrismaService);
     processor = app.get(WhatsappProcessor);
+    availability = app.get(AvailabilityService);
   });
 
   afterAll(async () => {
-    await prisma.lead.deleteMany({ where: { contactPhone: { in: [PHONE, HTTP_PHONE] } } });
-    await prisma.whatsappConversation.deleteMany({ where: { phone: { in: [PHONE, HTTP_PHONE] } } });
+    await prisma.lead.deleteMany({
+      where: { contactPhone: { in: [PHONE, HTTP_PHONE, RENTAL_PHONE] } },
+    });
+    await prisma.booking.deleteMany({ where: { guestPhone: RENTAL_PHONE } });
+    await prisma.whatsappConversation.deleteMany({
+      where: { phone: { in: [PHONE, HTTP_PHONE, RENTAL_PHONE] } },
+    });
     await app.close();
   });
 
@@ -196,6 +206,82 @@ describe('WhatsApp webhook (e2e)', () => {
         where: { conversationId: conversation!.id, direction: 'OUTBOUND' },
       });
       expect(after).toBe(before);
+    });
+  });
+
+  describe('pending booking from a completed rental flow', () => {
+    // hola → menu; 1 → rental; dates; guests; 1 → picks the first match, which
+    // is the step that hands off to a human.
+    const walkTheFlow = async (tag: string) => {
+      for (const [step, text] of [
+        ['a', 'hola'],
+        ['b', '1'],
+        ['c', '20/12 al 23/12'],
+        ['d', '8'],
+        ['e', '1'],
+      ] as const) {
+        await processor.process(job(metaPayload(id(`${tag}${step}`), text, RENTAL_PHONE)) as never);
+      }
+    };
+
+    it('records what the guest asked for as a booking the staff can see', async () => {
+      await walkTheFlow('r1');
+
+      const booking = await prisma.booking.findFirst({
+        where: { guestPhone: RENTAL_PHONE },
+      });
+
+      expect(booking).not.toBeNull();
+      expect(booking!.status).toBe('LEAD');
+      expect(booking!.guestCount).toBe(8);
+      expect(booking!.propertyId).not.toBeNull();
+      // The quote is the property's own price, not something the bot invented.
+      expect(Number(booking!.totalAmount)).toBeGreaterThan(0);
+    });
+
+    it('links the lead to that booking', async () => {
+      const lead = await prisma.lead.findFirst({ where: { contactPhone: RENTAL_PHONE } });
+      const booking = await prisma.booking.findFirst({ where: { guestPhone: RENTAL_PHONE } });
+
+      expect(lead?.bookingId).toBe(booking!.id);
+    });
+
+    it('does not hold the dates against the next guest', async () => {
+      const booking = await prisma.booking.findFirst({ where: { guestPhone: RENTAL_PHONE } });
+
+      // The whole point of LEAD: an intention is not a reservation. If this
+      // ever flips, the bot starts telling real guests the villa is taken
+      // because someone else asked about it and never replied.
+      const free = await availability.isAvailable(
+        booking!.propertyId!,
+        booking!.checkIn,
+        booking!.checkOut,
+        booking!.type,
+      );
+
+      expect(free).toBe(true);
+    });
+
+    it('reuses the booking when the same guest asks about the same stay again', async () => {
+      await prisma.whatsappConversation.update({
+        where: { phone: RENTAL_PHONE },
+        data: { assignedToHuman: false, state: 'IDLE', context: {} },
+      });
+
+      await walkTheFlow('r2');
+
+      const bookings = await prisma.booking.count({ where: { guestPhone: RENTAL_PHONE } });
+      expect(bookings).toBe(1);
+
+      // The repeat inquiry is its own lead, but it does not claim the booking:
+      // `Lead.bookingId` is unique, and a second claim would fail the insert
+      // and take the handoff down with it.
+      const leads = await prisma.lead.findMany({
+        where: { contactPhone: RENTAL_PHONE },
+        orderBy: { createdAt: 'asc' },
+      });
+      expect(leads).toHaveLength(2);
+      expect(leads[1].bookingId).toBeNull();
     });
   });
 

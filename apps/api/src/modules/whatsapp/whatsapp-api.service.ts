@@ -1,16 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import {
+  isSimulatedRecipient,
+  type ListRow,
+  type ListSection,
+  type SentMessage,
+  type WhatsappTransport,
+} from './whatsapp-transport';
 
-export interface ListRow {
-  id: string;
-  title: string;
-  description?: string;
-}
-
-export interface ListSection {
-  title: string;
-  rows: ListRow[];
-}
+export type { ListRow, ListSection };
 
 /**
  * Thin client over the Meta Cloud API.
@@ -20,7 +18,7 @@ export interface ListSection {
  * legal send is an approved template — see `sendTemplate`.
  */
 @Injectable()
-export class WhatsappApiService {
+export class WhatsappApiService implements WhatsappTransport {
   private readonly logger = new Logger(WhatsappApiService.name);
 
   constructor(private readonly config: ConfigService) {}
@@ -39,10 +37,12 @@ export class WhatsappApiService {
     return Boolean(this.token && this.config.get('WHATSAPP_PHONE_NUMBER_ID'));
   }
 
-  private async post(path: string, body: unknown): Promise<{ messageId: string | null }> {
-    if (!this.enabled) {
-      // Local development without Meta credentials: log instead of sending, so
-      // the whole state machine remains exercisable offline.
+  private async post(path: string, body: unknown): Promise<SentMessage> {
+    if (!this.enabled || isSimulatedRecipient(body)) {
+      // Two ways to end up here: no Meta credentials at all (the whole state
+      // machine stays exercisable offline), or a recipient from the in-app
+      // simulator. The second matters once credentials DO exist — a simulated
+      // thread must never turn into a real send to a made-up number.
       this.logger.debug(`[whatsapp:dry-run] ${path} ${JSON.stringify(body)}`);
       return { messageId: null };
     }

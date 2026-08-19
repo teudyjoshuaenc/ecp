@@ -2,6 +2,7 @@ import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestj
 import { ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { z } from 'zod';
+import { patchSchema } from '../../common/dto/patch-schema';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { Public, Roles } from '../auth/public.decorator';
@@ -79,7 +80,7 @@ export class CatalogController {
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   updateEventPackage(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body(new ZodValidationPipe(eventPackageSchema.partial()))
+    @Body(new ZodValidationPipe(patchSchema(eventPackageSchema)))
     body: Partial<z.infer<typeof eventPackageSchema>>,
   ) {
     const { tiers, ...pkg } = body;
@@ -103,7 +104,7 @@ export class CatalogController {
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   updateBuffetPlan(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body(new ZodValidationPipe(buffetPlanSchema.partial()))
+    @Body(new ZodValidationPipe(patchSchema(buffetPlanSchema)))
     body: Partial<z.infer<typeof buffetPlanSchema>>,
   ) {
     return this.prisma.buffetPlan.update({ where: { id }, data: body });

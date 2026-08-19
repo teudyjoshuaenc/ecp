@@ -36,7 +36,7 @@ export function parseMenuOption(text: string): number | null {
   const byId = t.match(/^menu_(\d)$/);
   if (byId) return Number(byId[1]);
 
-  const direct = t.match(/^(?:opcion\s*)?([1-6])[.)]?$/);
+  const direct = t.match(/^(?:opcion\s*)?([1-7])[.)]?$/);
   if (direct) return Number(direct[1]);
 
   // Keyword fallbacks, so someone who types "quiero rentar" still lands somewhere.
@@ -46,6 +46,9 @@ export function parseMenuOption(text: string): number | null {
   if (/\b(buffet|bufet|comida|catering|menu)\b/.test(t)) return 4;
   if (/\b(reservacion|reserva|duda|codigo)\b/.test(t)) return 5;
   if (/\b(promocionar|promocion|publicar mi|tengo una villa|soy propietario)\b/.test(t)) return 6;
+  // Browsing beats renting when someone asks to *see* what exists, so this is
+  // checked after the specific intents but still catches "que tienen".
+  if (/\b(catalogo|todas las propiedades|todas sus|ver todo|que tienen|opciones)\b/.test(t)) return 7;
 
   return null;
 }

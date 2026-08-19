@@ -17,6 +17,7 @@ describe('parseMenuOption', () => {
     ['opcion 3', 3],
     ['menu_4', 4],
     ['6)', 6],
+    ['7', 7],
   ])('reads %s as option %i', (input, expected) => {
     expect(parseMenuOption(input)).toBe(expected);
   });
@@ -26,6 +27,14 @@ describe('parseMenuOption', () => {
     expect(parseMenuOption('vi un reel en instagram')).toBe(2);
     expect(parseMenuOption('quiero cotizar un buffet')).toBe(4);
     expect(parseMenuOption('tengo una villa y quiero promocionarme')).toBe(6);
+    expect(parseMenuOption('quiero ver el catalogo')).toBe(7);
+    expect(parseMenuOption('que tienen disponible?')).toBe(7);
+  });
+
+  it('still reads a rental intent as renting, not as browsing', () => {
+    // "villa" is the stronger signal: someone saying they want to rent one is
+    // not asking for a catalogue tour.
+    expect(parseMenuOption('quiero alquilar una villa')).toBe(1);
   });
 
   it('handles accents and casing', () => {

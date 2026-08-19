@@ -197,13 +197,20 @@ export class AirbnbImportService {
           create: {
             propertyId,
             storageKey,
-            url: storageKey.startsWith('file://') ? photo.url : storageKey,
+            // A storage key is not something a browser can fetch, and the
+            // bucket is private. Point at the API route that serves it.
+            url: this.media.propertyPhotoUrl(propertyId, photo.ref),
             alt: photo.caption,
             position: startPosition + index,
             sourceUrl: photo.url,
             sourceRef: photo.ref,
           },
-          update: { storageKey, alt: photo.caption, sourceUrl: photo.url },
+          update: {
+            storageKey,
+            url: this.media.propertyPhotoUrl(propertyId, photo.ref),
+            alt: photo.caption,
+            sourceUrl: photo.url,
+          },
         });
 
         imported++;

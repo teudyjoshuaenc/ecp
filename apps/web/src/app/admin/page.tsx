@@ -8,6 +8,7 @@ import { LeadsInbox } from '@/components/admin/leads-inbox';
 import { ProvidersPanel } from '@/components/admin/providers-panel';
 import { PropertyCalendarList } from '@/components/admin/property-calendar-list';
 import { ProspectsPanel } from '@/components/admin/prospects-panel';
+import { WhatsappSim } from '@/components/admin/whatsapp-sim';
 
 const TABS = [
   { id: 'reservas', label: 'Reservas' },
@@ -15,6 +16,11 @@ const TABS = [
   { id: 'leads', label: 'Leads' },
   { id: 'proveedores', label: 'Proveedores' },
   { id: 'prospectos', label: 'Prospectos' },
+  // Development affordance: the API refuses these endpoints in production, so
+  // the tab would only ever show errors there.
+  ...(process.env.NODE_ENV === 'production'
+    ? []
+    : ([{ id: 'simulador', label: 'Simulador' }] as const)),
 ] as const;
 
 type TabId = (typeof TABS)[number]['id'];
@@ -39,7 +45,9 @@ export default function AdminDashboard() {
   // Providers get their own calendar, but none of the pipeline screens.
   const tabs =
     user?.role === 'PROVIDER'
-      ? TABS.filter((t) => t.id !== 'proveedores' && t.id !== 'prospectos')
+      ? TABS.filter(
+          (t) => t.id !== 'proveedores' && t.id !== 'prospectos' && t.id !== 'simulador',
+        )
       : TABS;
 
   return (
@@ -83,6 +91,7 @@ export default function AdminDashboard() {
         {tab === 'calendarios' ? <PropertyCalendarList token={token} /> : null}
         {tab === 'proveedores' ? <ProvidersPanel token={token} /> : null}
         {tab === 'prospectos' ? <ProspectsPanel token={token} /> : null}
+        {tab === 'simulador' ? <WhatsappSim token={token} /> : null}
       </main>
     </div>
   );

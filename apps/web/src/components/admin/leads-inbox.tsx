@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import { adminApi, type Lead } from '@/lib/api';
+import { Fragment, useCallback, useEffect, useState } from 'react';
+import { adminApi, type Lead, type LeadWhatsappWindow } from '@/lib/api';
 import { LEAD_TOPIC_LABEL, relativeTime } from '@/lib/format';
 
 const STATUS_STYLE: Record<Lead['status'], string> = {
@@ -27,6 +27,7 @@ export function LeadsInbox({ token }: { token: string }) {
   const [onlyStale, setOnlyStale] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [replyingTo, setReplyingTo] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -122,7 +123,8 @@ export function LeadsInbox({ token }: { token: string }) {
               </tr>
             ) : (
               leads.map((lead) => (
-                <tr key={lead.id} className="border-b border-[var(--border)] last:border-0">
+                <Fragment key={lead.id}>
+                <tr className="border-b border-[var(--border)] last:border-0">
                   <td className="p-3">
                     <p className="font-medium">{lead.contactName ?? 'Sin nombre'}</p>
                     <a
@@ -155,6 +157,12 @@ export function LeadsInbox({ token }: { token: string }) {
                     </span>
                   </td>
                   <td className="p-3 text-right">
+                    <button
+                      onClick={() => setReplyingTo(replyingTo === lead.id ? null : lead.id)}
+                      className="mr-2 rounded-lg border border-[var(--border)] px-2 py-1 text-xs hover:bg-black/5"
+                    >
+                      {replyingTo === lead.id ? 'Cerrar' : 'Responder'}
+                    </button>
                     <select
                       value={lead.status}
                       onChange={(e) => void setLeadStatus(lead, e.target.value as Lead['status'])}
@@ -168,6 +176,22 @@ export function LeadsInbox({ token }: { token: string }) {
                     </select>
                   </td>
                 </tr>
+
+                {replyingTo === lead.id ? (
+                  <tr className="border-b border-[var(--border)] bg-black/[0.02] last:border-0">
+                    <td colSpan={6} className="p-3">
+                      <LeadReply
+                        token={token}
+                        lead={lead}
+                        onSent={() => {
+                          setReplyingTo(null);
+                          void load();
+                        }}
+                      />
+                    </td>
+                  </tr>
+                ) : null}
+                </Fragment>
               ))
             )}
           </tbody>
@@ -175,4 +199,97 @@ export function LeadsInbox({ token }: { token: string }) {
       </div>
     </div>
   );
+}
+
+/**
+ * Answering a lead without leaving the panel.
+ *
+ * The 24-hour window is checked before the box is offered, not after the send
+ * fails: outside it Meta only accepts approved templates, and a reply box that
+ * silently drops messages is worse than no reply box.
+ */
+function LeadReply({
+  token,
+  lead,
+  onSent,
+}: {
+  token: string;
+  lead: Lead;
+  onSent: () => void;
+}) {
+  const [window_, setWindow] = useState<LeadWhatsappWindow | null>(null);
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    adminApi
+      .leadWhatsapp(token, lead.id)
+      .then(setWindow)
+      .catch((e) => setError(e instanceof Error ? e.message : 'No se pudo leer el hilo'));
+  }, [token, lead.id]);
+
+  async function send() {
+    const body = text.trim();
+    if (!body || sending) return;
+
+    setSending(true);
+    try {
+      await adminApi.replyToLead(token, lead.id, body);
+      setText('');
+      onSent();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudo enviar');
+    } finally {
+      setSending(false);
+    }
+  }
+
+  if (error) return <p className="text-sm text-red-600">{error}</p>;
+  if (!window_) return <p className="text-sm text-[var(--muted)]">Cargando hilo…</p>;
+
+  if (!window_.canReply) {
+    return (
+      <p className="text-sm text-amber-800">
+        {window_.reason === 'NO_CONVERSATION'
+          ? 'Este lead no vino de WhatsApp, así que no hay hilo donde escribir. Usa el teléfono.'
+          : 'Pasaron más de 24 horas desde el último mensaje del huésped. Meta solo permite escribir con una plantilla aprobada, y todavía no hay ninguna.'}
+      </p>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-xs text-[var(--muted)]">
+        Sale por WhatsApp a {window_.phone}
+        {window_.windowExpiresAt ? ` · ventana abierta ${hoursLeft(window_.windowExpiresAt)}` : ''}
+      </p>
+
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={3}
+        placeholder="Escribe tu respuesta…"
+        className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
+      />
+
+      <div className="flex justify-end">
+        <button
+          onClick={() => void send()}
+          disabled={sending || !text.trim()}
+          className="rounded-lg bg-[var(--brand)] px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+        >
+          {sending ? 'Enviando…' : 'Enviar por WhatsApp'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** "quedan 19h" — precise enough to decide whether to type or to call. */
+function hoursLeft(expiresAt: string): string {
+  const ms = new Date(expiresAt).getTime() - Date.now();
+  if (ms <= 0) return 'vencida';
+  const hours = Math.floor(ms / 3_600_000);
+  return hours >= 1 ? `quedan ${hours}h` : 'queda menos de 1h';
 }

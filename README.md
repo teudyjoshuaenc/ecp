@@ -80,6 +80,18 @@ esto es la red.
 
 Un `LEAD` **no** consume inventario: es una intención, no una reserva.
 
+Por eso el bot, cuando ya tiene propiedad, fechas y cantidad de personas, crea la
+reserva en estado `LEAD` y la enlaza al lead. Quien verifica la ve en el grid de la
+semana — propiedad, fechas, personas, total cotizado — en vez de leerla dentro de una
+oración. Y como `LEAD` está fuera del constraint y de todas las consultas de
+disponibilidad, esa fila no le dice "ocupado" al próximo huésped.
+
+Dos detalles que el código fija con pruebas: si el mismo huésped vuelve a preguntar por
+la misma estadía no se crea una segunda reserva, y el lead repetido **no** reclama la
+reserva existente — `Lead.bookingId` es único, y un segundo reclamo tumbaría el handoff
+entero. Si la creación de la reserva falla, el lead se crea igual: al huésped ya se le
+prometió un asesor.
+
 ### Las fechas son días de calendario, no instantes
 
 Todas las columnas de calendario son `DATE`, y las consultas SQL reciben strings
@@ -106,6 +118,14 @@ tardamos, y `WhatsappMessage.waMessageId` es único: un reintento no crea un seg
 Cuando se crea un lead, la conversación queda `assignedToHuman` y el bot deja de
 responder en ese hilo para no hablar por encima del personal.
 
+Ese handoff se completa desde el panel: *Responder* en la bandeja de leads escribe por
+WhatsApp al huésped, guarda el mensaje en el hilo y sella `firstRespondedAt` — el mismo
+campo que alimenta el filtro *sin respuesta > 4h*, así que dejarlo a un click aparte
+haría que un lead ya contestado siguiera saliendo como ignorado. La caja solo aparece
+si la ventana de 24h está abierta; fuera de ella Meta únicamente acepta plantillas
+aprobadas, y ofrecer un cuadro de texto que descarta el mensaje en silencio es peor que
+no ofrecer ninguno.
+
 ### Alcance de proveedores
 
 Un proveedor solo ve y modifica filas de sus propias propiedades. Eso se aplica en la
@@ -115,6 +135,22 @@ capa de consulta (`scopeFor()` en cada servicio), no escondiendo botones en la U
 
 Toda respuesta de error tiene la forma `{ error_code, message, field? }`. El bot ramifica
 sobre `DATE_UNAVAILABLE` vs `CAPACITY_EXCEEDED`; nunca sobre el texto del mensaje.
+
+### El catálogo se manda con fotos, no como lista
+
+La opción 7 del menú (*Ver todas nuestras propiedades*) ignora la disponibilidad a
+propósito: quien pregunta "¿qué tienen?" todavía no dio fechas, y filtrar por
+disponibilidad le esconde la mayor parte del negocio — en silencio, además. Se manda
+**una foto por propiedad**, con el número en el pie del mensaje: el pie es lo único que
+se lee de una imagen en WhatsApp, así que el número con el que hay que responder tiene
+que vivir ahí y no en una lista aparte que se scrollea de largo. Una propiedad sin foto
+sale igual, como texto, porque saltarla correría todos los números siguientes.
+
+Navegar el catálogo **no** crea lead: mirar no es preguntar, y un lead por cada toque de
+curiosidad entierra los que sí significan algo. Cuando el huésped elige una y da fechas,
+el flujo respeta esa elección — si está libre la confirma, y si no lo dice con nombre
+antes de ofrecer alternativas. Cambiar de propiedad en silencio es cómo alguien termina
+reservando el lugar equivocado.
 
 ### Códigos de referencia para redes sociales
 
@@ -138,6 +174,89 @@ modo que toda la máquina de estados es probable sin conexión.
 
 > La verificación del negocio en Meta tiene tiempo de espera. Conviene iniciarla antes
 > de escribir código de bot, no después.
+
+## Probar el bot antes de tener Meta
+
+El acceso a la Cloud API depende de una cuenta de Meta sin restricciones. Mientras
+eso llega, hay dos caminos que ejercitan la **misma** máquina de estados.
+
+### Transporte Twilio (WhatsApp real en tu teléfono)
+
+`WHATSAPP_TRANSPORT=twilio` cambia por dónde salen las respuestas. La entrada se
+traduce en el borde: `POST /whatsapp/twilio/webhook` convierte el formulario de
+Twilio al mismo sobre que manda Meta y lo encola en la misma cola, así que el
+procesador, la idempotencia y el bot no saben cuál proveedor los llamó. Lo único
+que cambia río abajo es que las referencias de media son URLs y no ids.
+
+Diferencias que el sandbox **no** puede ocultar:
+
+- **No hay listas ni botones interactivos.** Degradan a texto numerado. El parser
+  ya acepta "1"/"2"/"3", así que la conversación sigue siendo contestable.
+- **No hay plantillas equivalentes.** Fuera de la ventana de 24h, `sendTemplate`
+  falla a propósito en vez de mandar texto libre — que es justo la violación de
+  política que las plantillas existen para evitar.
+- **Solo escribe a números que se unieron al sandbox** mandando `join <dos-palabras>`
+  al número de Twilio, y ese enlace caduca cada 72h.
+
+Puesta en marcha:
+
+```bash
+# 1. Túnel público hacia la API local
+cloudflared tunnel --url http://localhost:3333     # o: ngrok http 3333
+
+# 2. .env — credenciales desde la consola de Twilio
+WHATSAPP_TRANSPORT="twilio"
+TWILIO_ACCOUNT_SID="AC…"
+TWILIO_AUTH_TOKEN="…"
+TWILIO_WHATSAPP_FROM="whatsapp:+14155238886"
+TWILIO_WEBHOOK_URL="https://<tunel>/api/v1/whatsapp/twilio/webhook"
+
+# 3. En Twilio → WhatsApp Sandbox Settings, registra esa misma URL en
+#    "When a message comes in" (POST).
+```
+
+`TWILIO_WEBHOOK_URL` tiene que ser idéntica a la registrada: Twilio firma la URL
+que llamó, no la que ve Express detrás del túnel. Si no coinciden, todo entra
+como firma inválida y parece un token equivocado.
+
+### Cuando la cuenta de Twilio es trial: sondeo en vez de webhook
+
+Una cuenta trial no tiene dónde registrar el webhook de entrada — el ajuste vive
+detrás de la consola de pago — así que el bot quedaría escribiendo sin poder oír.
+`TWILIO_POLL_MS="3000"` levanta un sondeo del recurso `Messages` que traduce lo que
+encuentra con la **misma** función que usa el webhook y lo pone en la **misma** cola.
+Lo único que queda sin ejercitar frente a un despliegue real es el mecanismo de
+entrega.
+
+Detalles que importan:
+
+- Solo desarrollo. En producción se ignora y lo dice en el log; ahí el webhook
+  existe y es lo correcto.
+- La marca de agua se fija al arrancar: los mensajes anteriores al arranque son
+  historia (el `join`, las pruebas de ayer) y volver a procesarlos en cada
+  reinicio crearía leads de conversaciones que ya pasaron.
+- Deduplica contra `waMessageId` antes de encolar, además del control que ya hace
+  el procesador.
+- Es un temporizador en memoria, a diferencia del barrido de calendarios, que usa
+  un *repeatable job* justamente para que dos instancias no disparen dos veces.
+  Aquí es aceptable porque "una máquina de desarrollo" es todo el despliegue que
+  soporta.
+
+### Simulador en el panel (sin teléfono)
+
+`POST /admin/whatsapp-sim/send` inyecta un mensaje entrante y devuelve el hilo
+completo con el estado de la conversación; `POST /admin/whatsapp-sim/reset` borra el
+hilo, los leads y las reservas `LEAD` que produjo — esas últimas aparecen en el grid
+de la semana y en *requiere atención*, así que dejarlas convertiría cada ensayo en
+una estadía falsa que el equipo tiene que aprender a ignorar. En el panel, la pestaña
+*Simulador* es un chat contra el bot real, con el estado de la conversación a la vista
+(el silencio tras un handoff es intencional, y sin verlo parece un bug) y el catálogo
+al lado, marcando qué propiedades están `ACTIVE` — el bot solo ofrece esas.
+
+Los teléfonos simulados empiezan con `0`: ningún E.164 real lo hace, y ambos
+transportes se niegan a enviar a esa franja aunque haya credenciales, así que un hilo
+de prueba no puede convertirse en un mensaje real. En producción los endpoints
+responden 404.
 
 ## Calendarios de propietarios
 
@@ -211,5 +330,6 @@ trato, *Convertir* crea el Provider y el anuncio se arma con lo que envíe el pr
 ## Pendiente
 
 - Boards de eventos (vendors) y cocina (chefs) — el modelo está, falta la UI
+- UI de chat para el simulador de WhatsApp — hoy solo se usa por HTTP
 - Plantillas de WhatsApp aprobadas para seguimiento fuera de la ventana de 24h
 - Subida de fotos desde el panel (hoy las fotos entran por seed o por el bot)

@@ -1,5 +1,6 @@
 import {
   CreateBucketCommand,
+  GetObjectCommand,
   HeadBucketCommand,
   PutObjectCommand,
   S3Client,
@@ -84,6 +85,68 @@ export class MediaStorageService implements OnModuleInit {
     );
 
     return finalKey;
+  }
+
+  /**
+   * Reads an object back. The bucket stays private — guests' WhatsApp media
+   * lives in it too — so anything public-facing is served through the API
+   * rather than by handing the browser a storage URL.
+   */
+  async get(key: string): Promise<{ buffer: Buffer; contentType: string } | null> {
+    if (key.startsWith('file://')) {
+      const target = key.slice('file://'.length);
+      try {
+        return { buffer: await fs.readFile(target), contentType: this.contentTypeFor(target) };
+      } catch {
+        return null;
+      }
+    }
+
+    if (!this.client) return null;
+
+    try {
+      const res = await this.client.send(
+        new GetObjectCommand({
+          Bucket: this.config.getOrThrow<string>('S3_BUCKET'),
+          Key: key,
+        }),
+      );
+      const body = await res.Body?.transformToByteArray();
+      if (!body) return null;
+
+      return {
+        buffer: Buffer.from(body),
+        contentType: res.ContentType ?? this.contentTypeFor(key),
+      };
+    } catch (error) {
+      this.logger.error(`Could not read ${key}: ${error instanceof Error ? error.message : error}`);
+      return null;
+    }
+  }
+
+  /**
+   * Where the public site should point for a property photo. Absolute, because
+   * the catalog is rendered by a different origin than the API.
+   */
+  propertyPhotoUrl(propertyId: string, sourceRef: string): string {
+    const base = this.config
+      .get<string>('PUBLIC_API_URL', `http://localhost:${this.config.get('API_PORT', 3333)}/api/v1`)
+      .replace(/\/$/, '');
+
+    return `${base}/media/property-photos/${propertyId}/${encodeURIComponent(sourceRef)}`;
+  }
+
+  private contentTypeFor(key: string): string {
+    const map: Record<string, string> = {
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.png': 'image/png',
+      '.webp': 'image/webp',
+      '.mp4': 'video/mp4',
+      '.pdf': 'application/pdf',
+      '.ogg': 'audio/ogg',
+    };
+    return map[path.extname(key).toLowerCase()] ?? 'application/octet-stream';
   }
 
   private extensionFor(contentType: string): string {

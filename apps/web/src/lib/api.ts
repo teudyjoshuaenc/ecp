@@ -297,6 +297,33 @@ export const publicApi = {
 // Admin endpoints
 // ---------------------------------------------------------------------------
 
+export interface SimMessage {
+  id: string;
+  direction: 'INBOUND' | 'OUTBOUND';
+  type: string;
+  body: string | null;
+  imageUrl: string | null;
+  createdAt: string;
+}
+
+export interface SimThread {
+  phone: string;
+  state: string | null;
+  context: Record<string, unknown>;
+  /** Once a lead exists the bot goes quiet on purpose, not by accident. */
+  assignedToHuman: boolean;
+  messages: SimMessage[];
+}
+
+export interface LeadWhatsappWindow {
+  phone: string | null;
+  canReply: boolean;
+  windowExpiresAt: string | null;
+  lastInboundAt?: string | null;
+  /** Why a reply is refused: no thread at all, or the 24h window has closed. */
+  reason: 'NO_CONVERSATION' | 'WINDOW_CLOSED' | null;
+}
+
 export const adminApi = {
   login: (email: string, password: string) =>
     apiFetch<{ accessToken: string; user: { id: string; name: string; email: string; role: string } }>(
@@ -448,6 +475,33 @@ export const adminApi = {
       body: JSON.stringify(body),
       // Two admins editing the same booking must not clobber each other.
       ...(version !== undefined ? { headers: { 'If-Match': String(version) } } : {}),
+    }),
+
+  leadWhatsapp: (token: string, id: string) =>
+    apiFetch<LeadWhatsappWindow>(`/admin/leads/${id}/whatsapp`, { token }),
+
+  replyToLead: (token: string, id: string, text: string) =>
+    apiFetch<{ lead: Lead; message: SimMessage }>(`/admin/leads/${id}/reply`, {
+      token,
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+
+  simThread: (token: string, phone: string) =>
+    apiFetch<SimThread>(`/admin/whatsapp-sim/thread${qs({ phone })}`, { token }),
+
+  simSend: (token: string, phone: string, text: string) =>
+    apiFetch<SimThread>('/admin/whatsapp-sim/send', {
+      token,
+      method: 'POST',
+      body: JSON.stringify({ phone, text }),
+    }),
+
+  simReset: (token: string, phone: string) =>
+    apiFetch<SimThread>('/admin/whatsapp-sim/reset', {
+      token,
+      method: 'POST',
+      body: JSON.stringify({ phone }),
     }),
 };
 

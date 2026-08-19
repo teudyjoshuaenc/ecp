@@ -1,6 +1,7 @@
 import { OwnerType, PropertyStatus, PropertyType } from '@prisma/client';
 import { z } from 'zod';
 import { paginationSchema } from '../../common/dto/pagination';
+import { patchSchema } from '../../common/dto/patch-schema';
 
 const money = z
   .union([z.number(), z.string()])
@@ -42,9 +43,17 @@ export const createPropertySchema = z.object({
     .regex(/^[A-Z0-9-]{3,12}$/, 'Ref code must be 3-12 uppercase letters, digits or hyphens')
     .optional(),
   icalImportUrl: z.string().url().optional(),
+  /**
+   * Who authorised us to publish this owner's property, in words. Setting it
+   * stamps `ownerAgreementAt`, which is what unlocks importing the owner's
+   * listing content — see `AirbnbImportService`. Only the note is accepted:
+   * the date is ours to record, not the caller's to claim.
+   */
+  ownerAgreementNote: z.string().min(3).max(500).optional(),
 });
 
-export const updatePropertySchema = createPropertySchema.partial();
+/** Defaults are creation-time only — see `patchSchema`. */
+export const updatePropertySchema = patchSchema(createPropertySchema);
 
 export type PropertyFiltersDto = z.infer<typeof propertyFiltersSchema>;
 export type CreatePropertyDto = z.infer<typeof createPropertySchema>;

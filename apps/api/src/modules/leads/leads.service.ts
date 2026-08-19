@@ -14,6 +14,8 @@ export interface CreateLeadInput {
   context?: Prisma.InputJsonValue;
   propertyId?: string;
   conversationId?: string;
+  /** The pending booking this lead is about, when the bot collected enough. */
+  bookingId?: string;
 }
 
 export interface LeadFilters extends Pagination {
@@ -51,6 +53,7 @@ export class LeadsService {
         context: input.context ?? {},
         propertyId: input.propertyId,
         conversationId: input.conversationId,
+        bookingId: input.bookingId,
       },
       include: {
         property: { select: { id: true, name: true, providerId: true, provider: { select: { whatsappPhone: true, name: true } } } },
