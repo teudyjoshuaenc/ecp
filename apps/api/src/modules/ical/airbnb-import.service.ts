@@ -172,6 +172,55 @@ export class AirbnbImportService {
     return this.importPhotos(property.id, listing.photos);
   }
 
+  /**
+   * Fleet-wide photo refresh for every property linked to a listing whose owner
+   * signed off.
+   *
+   * Sequential and paced for the same reason the calendar sweep is: a burst of
+   * parallel downloads against the same host is how the source starts refusing
+   * us. `onlyMissing` is what the scheduled sweep passes — re-downloading every
+   * image of every property every hour would be a lot of traffic for content
+   * that changes rarely; staff refreshing by hand get the full pass.
+   */
+  async syncAllPhotos(options: { onlyMissing?: boolean } = {}) {
+    const properties = await this.prisma.property.findMany({
+      where: {
+        deletedAt: null,
+        airbnbListingId: { not: null },
+        ownerAgreementAt: { not: null },
+        ...(options.onlyMissing ? { photos: { none: {} } } : {}),
+      },
+      select: { id: true, name: true },
+    });
+
+    let imported = 0;
+    let failed = 0;
+    const failedProperties: string[] = [];
+
+    for (const [index, property] of properties.entries()) {
+      if (index > 0) await sleep(PHOTO_DELAY_MS);
+      try {
+        const result = await this.importPhotosFor(property.id);
+        imported += result.imported;
+        failed += result.failed;
+      } catch (error) {
+        failedProperties.push(property.name);
+        this.logger.warn(
+          `Photo sync failed for ${property.name}: ${
+            error instanceof Error ? error.message : 'unknown'
+          }`,
+        );
+      }
+    }
+
+    return {
+      properties: properties.length,
+      photosImported: imported,
+      photosFailed: failed,
+      failedProperties,
+    };
+  }
+
   private async importPhotos(
     propertyId: string,
     photos: Array<{ url: string; caption: string | null; ref: string }>,

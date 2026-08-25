@@ -12,7 +12,7 @@ import {
   type WhatsappConversation,
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { AvailabilityService } from '../availability/availability.service';
+import { AvailabilityService, type AvailableProperty } from '../availability/availability.service';
 import { BookingsService } from '../bookings/bookings.service';
 import { LeadsService } from '../leads/leads.service';
 import { WHATSAPP_TRANSPORT, type WhatsappTransport } from './whatsapp-transport';
@@ -520,11 +520,22 @@ export class ConversationService {
       const chosen = matches.find((m) => m.id === ctx.selectedPropertyId);
 
       if (chosen) {
+        const nextCtx = { ...ctx, guests, offered: [{ id: chosen.id, name: chosen.name }] };
+
+        await this.reply(
+          conversation,
+          `¡*${chosen.name}* está libre del ${ctx.checkIn} al ${ctx.checkOut}! 🎉`,
+          ConversationState.RENTAL_PICK_PROPERTY,
+          nextCtx,
+        );
+
+        await this.sendOptionCards(conversation, [chosen], nextCtx);
+
         return this.reply(
           conversation,
-          `¡*${chosen.name}* está libre del ${ctx.checkIn} al ${ctx.checkOut}! 🎉\n\n*1.* ${chosen.name}\n   Hasta ${chosen.capacity} personas — ${chosen.currency} ${chosen.quotedTotal} por ${chosen.nights} noche(s)\n\nResponde *1* para que un asesor te la reserve.`,
+          'Responde *1* para que un asesor te la reserve.',
           ConversationState.RENTAL_PICK_PROPERTY,
-          { ...ctx, guests, offered: [{ id: chosen.id, name: chosen.name }] },
+          nextCtx,
         );
       }
 
@@ -535,26 +546,57 @@ export class ConversationService {
       intro = `😕 *${name}* no está disponible para ${guests} personas en esas fechas, pero sí tenemos:`;
     }
 
-    const list = matches
-      .map(
-        (p, i) =>
-          `*${i + 1}.* ${p.name}\n   Hasta ${p.capacity} personas — ${p.currency} ${p.quotedTotal} por ${p.nights} noche(s)`,
-      )
-      .join('\n\n');
+    const nextCtx: ConversationContext = {
+      ...ctx,
+      guests,
+      // The shortlist replaces whatever the catalog offered, so the numbers
+      // the guest sees are the numbers the next handler reads.
+      offered: matches.map((m) => ({ id: m.id, name: m.name })),
+      selectedPropertyId: undefined,
+    };
+
+    await this.reply(conversation, intro, ConversationState.RENTAL_PICK_PROPERTY, nextCtx);
+
+    // The options go out as a photo catalogue, not as a text list: nobody picks
+    // a villa off a line of text, and the same guest already sees photos when
+    // they browse option 7. A list here would be the one place we describe a
+    // property without showing it.
+    await this.sendOptionCards(conversation, matches, nextCtx);
 
     return this.reply(
       conversation,
-      `${intro}\n\n${list}\n\nResponde con el número para más información.`,
+      'Responde con el *número* de la que te guste y te mando más fotos y detalles. 😊',
       ConversationState.RENTAL_PICK_PROPERTY,
-      {
-        ...ctx,
-        guests,
-        // The shortlist replaces whatever the catalog offered, so the numbers
-        // the guest sees are the numbers the next handler reads.
-        offered: matches.map((m) => ({ id: m.id, name: m.name })),
-        selectedPropertyId: undefined,
-      },
+      nextCtx,
     );
+  }
+
+  /**
+   * One numbered photo card per available option.
+   *
+   * The number lives in the caption because a caption is the only text a guest
+   * reads on an image — a numbered list underneath the photos gets scrolled
+   * past, and then the reply "2" means nothing. A property with no photo still
+   * gets its card as plain text: skipping it would shift every number after it.
+   */
+  private async sendOptionCards(
+    conversation: WhatsappConversation,
+    options: AvailableProperty[],
+    ctx: ConversationContext,
+  ) {
+    for (const [index, option] of options.entries()) {
+      const caption = [
+        `*${index + 1}.* ${option.name}`,
+        `👥 Hasta ${option.capacity} personas`,
+        `💰 ${option.currency} ${option.quotedTotal} por ${option.nights} noche(s)`,
+      ].join('\n');
+
+      if (option.coverPhotoUrl) {
+        await this.sendPhoto(conversation, option.coverPhotoUrl, caption);
+      } else {
+        await this.reply(conversation, caption, ConversationState.RENTAL_PICK_PROPERTY, ctx);
+      }
+    }
   }
 
   private async handlePropertyPick(
@@ -577,13 +619,17 @@ export class ConversationService {
     const choice = offered[index - 1];
     const property = await this.prisma.property.findUnique({
       where: { id: choice.id },
-      include: { photos: { orderBy: { position: 'asc' }, take: 3 } },
+      include: { photos: { orderBy: { position: 'asc' }, take: 6 } },
     });
 
     if (!property) return this.showMenu(conversation, ctx);
 
-    for (const photo of property.photos) {
-      await this.sendPhoto(conversation, photo.url, property.name);
+    for (const [index, photo] of property.photos.entries()) {
+      await this.sendPhoto(
+        conversation,
+        photo.url,
+        `*${property.name}* — foto ${index + 1} de ${property.photos.length}`,
+      );
     }
 
     const amenities = property.amenities.length
@@ -1031,13 +1077,17 @@ export class ConversationService {
 
     const property = await this.prisma.property.findFirst({
       where: { id: offered[index - 1].id, deletedAt: null, status: 'ACTIVE' },
-      include: { photos: { orderBy: { position: 'asc' }, take: 3 } },
+      include: { photos: { orderBy: { position: 'asc' }, take: 6 } },
     });
 
     if (!property) return this.showCatalog(conversation, ctx);
 
-    for (const photo of property.photos) {
-      await this.sendPhoto(conversation, photo.url, property.name);
+    for (const [index, photo] of property.photos.entries()) {
+      await this.sendPhoto(
+        conversation,
+        photo.url,
+        `*${property.name}* — foto ${index + 1} de ${property.photos.length}`,
+      );
     }
 
     const amenities = property.amenities.length

@@ -39,6 +39,12 @@ export class AirbnbImportController {
     return this.importer.importListing(body);
   }
 
+  /** Re-pulls photos for every property linked to a listing. */
+  @Post('airbnb/sync-photos')
+  syncAllPhotos() {
+    return this.importer.syncAllPhotos();
+  }
+
   /** Re-pulls photos for a property already linked to a listing. */
   @Post(':id/airbnb/photos')
   refreshPhotos(@Param('id', ParseUUIDPipe) id: string) {
